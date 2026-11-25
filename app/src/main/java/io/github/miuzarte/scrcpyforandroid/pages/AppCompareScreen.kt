@@ -56,6 +56,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
@@ -122,6 +123,8 @@ import io.github.miuzarte.scrcpyforandroid.ui.LocalBlurMode
 import io.github.miuzarte.scrcpyforandroid.ui.LocalEnableBlur
 import io.github.miuzarte.scrcpyforandroid.ui.rememberBlurBackdrop
 import io.github.miuzarte.scrcpyforandroid.ui.rememberPageScrollBehavior
+import kotlin.math.ceil
+import kotlin.math.max
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -313,6 +316,14 @@ internal fun AppCompareScreen() {
     val topBarHighlight = rememberGlassHighlight()
     val listState = rememberLazyListState()
     val density = LocalDensity.current
+    // 动画段至少一屏：DPI、字体缩放会改变每屏行数，固定行数挡不住视口下方的后半段
+    val rowHeightPx = with(density) { COMPARE_ROW_MIN_HEIGHT.toPx() }
+    val animatedRowCount by remember(listState, rowHeightPx) {
+        derivedStateOf {
+            val viewportPx = listState.layoutInfo.viewportSize.height
+            max(ANIMATION_ROW_LIMIT, ceil(viewportPx / rowHeightPx).toInt() + 1)
+        }
+    }
     LaunchedEffect(topBarMaskEnabled, listState) {
         if (!topBarMaskEnabled) {
             maskAlpha.snapTo(0f)
@@ -342,6 +353,24 @@ internal fun AppCompareScreen() {
     var versionCollapsed by remember { mutableStateOf(false) }
     // 「仅本机存在 / 仅 ADB 设备存在」默认收起：几百行单边安装的应用没必要一进来就铺满
     var presenceCollapsed by remember { mutableStateOf(true) }
+    // 展开动画落定后才挂后半段行：那几行都在视口外，晚半秒出现看不出来；
+    // 挂早了它们会先挤在顶部，再被正在长高的前段推下去
+    var versionTailShown by remember { mutableStateOf(false) }
+    var presenceTailShown by remember { mutableStateOf(false) }
+    LaunchedEffect(versionCollapsed) {
+        versionTailShown = false
+        if (!versionCollapsed) {
+            delay(SECTION_SETTLE_MS)
+            versionTailShown = true
+        }
+    }
+    LaunchedEffect(presenceCollapsed) {
+        presenceTailShown = false
+        if (!presenceCollapsed) {
+            delay(SECTION_SETTLE_MS)
+            presenceTailShown = true
+        }
+    }
     var confirmOpen by remember { mutableStateOf(false) }
     // 待执行的行：底部按钮带整批，行尾按钮带单条，确认窗与执行都按这份列表走
     var pendingRows by remember { mutableStateOf<List<CompareRow>>(emptyList()) }
@@ -1227,6 +1256,8 @@ internal fun AppCompareScreen() {
                     compareSectionRows(
                         rows = versionRows,
                         collapsed = versionCollapsed,
+                        showTail = versionTailShown,
+                        animatedRows = animatedRowCount,
                         loading = loading || !localReady,
                         showEmpty = dataReady,
                         emptyText = noVersionDiff,
@@ -1284,6 +1315,8 @@ internal fun AppCompareScreen() {
                     compareSectionRows(
                         rows = presenceRows,
                         collapsed = presenceCollapsed,
+                        showTail = presenceTailShown,
+                        animatedRows = animatedRowCount,
                         loading = loading || !localReady,
                         showEmpty = dataReady,
                         emptyText = noPresenceDiff,
@@ -1776,10 +1809,12 @@ private fun compareRowShape(index: Int, count: Int): Shape {
     }
 }
 
-/** 把当前区块的行铺进 LazyColumn：行少时整体做展开/收起动画，行多时逐行懒加载免得一次组合几百行。 */
+/** 把当前区块的行铺进 LazyColumn：前 [animatedRows] 行（不少于 [ANIMATION_ROW_LIMIT]）在同一条 item 里整体做展开/收起动画，其余行逐行懒加载。 */
 private fun LazyListScope.compareSectionRows(
     rows: List<CompareRow>,
     collapsed: Boolean,
+    showTail: Boolean,
+    animatedRows: Int,
     loading: Boolean,
     showEmpty: Boolean,
     emptyText: String,
@@ -1791,14 +1826,8 @@ private fun LazyListScope.compareSectionRows(
         if (showEmpty) item { EmptyHint(text = emptyText) }
         return
     }
-    if (rows.size > ANIMATION_ROW_LIMIT) {
-        if (!collapsed) {
-            itemsIndexed(rows, key = { _, row -> row.packageName }) { index, row ->
-                rowContent(row, compareRowShape(index, rows.size))
-            }
-        }
-        return
-    }
+    val head = rows.take(animatedRows)
+    val hasTail = rows.size > head.size
     item {
         AnimatedVisibility(
             visible = !collapsed,
@@ -1808,15 +1837,31 @@ private fun LazyListScope.compareSectionRows(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    // 后面还接着行时这一段不是区块底边，圆角只留在上沿
+                    .clip(
+                        if (hasTail) {
+                            RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+                        } else {
+                            RoundedCornerShape(16.dp)
+                        },
+                    )
                     .background(colorScheme.surfaceContainer),
             ) {
-                rows.forEachIndexed { index, row ->
+                head.forEachIndexed { index, row ->
                     key(row.packageName) {
                         rowContent(row, compareRowShape(index, rows.size))
                     }
                 }
             }
+        }
+    }
+    // 后半段等动画落定再挂：提前挂上会在前段还矮着的时候挤在顶部，随后被推下去
+    if (!collapsed && showTail && hasTail) {
+        itemsIndexed(
+            items = rows.subList(head.size, rows.size),
+            key = { _, row -> row.packageName },
+        ) { index, row ->
+            rowContent(row, compareRowShape(head.size + index, rows.size))
         }
     }
 }
@@ -1854,8 +1899,16 @@ private fun AppIcon(icon: ImageBitmap?, label: String) {
     }
 }
 
-private const val ANIMATION_ROW_LIMIT = 30
+// 动画段的行数下限：常规手机一屏五六行，16 行留足余量；视口更高时按实际视口往上取
+private const val ANIMATION_ROW_LIMIT = 16
 private val HEADER_HEIGHT = 40.dp
+
+// 行高的保守下限（图标 32dp 加三行文字与内边距的折算值）：按它把动画段撑到一屏，
+// 估小了只是多动画两行，估大了后半段行就会露进视口
+private val COMPARE_ROW_MIN_HEIGHT = 64.dp
+
+// 弹簧收敛约五百毫秒；后半段行等它落定再挂
+private const val SECTION_SETTLE_MS = 500L
 
 // 回前台重读的节流：焦点、包变更、后台返回三种信号常一起到，只留一次
 private const val AUTO_REFRESH_MIN_INTERVAL_MS = 1_500L
