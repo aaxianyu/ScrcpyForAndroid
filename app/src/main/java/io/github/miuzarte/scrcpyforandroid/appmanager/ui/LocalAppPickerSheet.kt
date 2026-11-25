@@ -85,6 +85,14 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme.textStyles
 private val LocalPickerRowMinHeight = 50.dp
 
 /**
+ * 选择器内容区高度上限：列表满行时的高度。
+ *
+ * 加载态按同一高度占位——浮层贴底，内容高度一变整块就上移，搜索框会从手指
+ * 落点跳到列表行。
+ */
+private val LocalPickerBodyHeight = 400.dp
+
+/**
  * 本机应用选择器。
  *
  * - 组件库标准搜索栏（含框内 × 清除钮与可用的「取消」钮，触摸区 ≥ 48dp）；
@@ -92,7 +100,8 @@ private val LocalPickerRowMinHeight = 50.dp
  *   （[AppOrdering.sortedLocal]：拼音首字母 + 英文首字母混排）；搜索匹配前修剪首尾空白；
  * - 每行 = 名字 / 包名 / （版本+APK 大小），三行机制与设备侧列表完全一致，共用组件
  *   （[PackageNameSizeRow] / [VersionSizeLine]）；三行出现时字号适当缩小；
- * - 列表区域限高 400dp，支持下拉刷新（中文四项刷新文案）；
+ * - 列表区域限高 [LocalPickerBodyHeight]（400dp），加载态按同一高度占位，浮层高度不跳；
+ * - 支持下拉刷新（中文四项刷新文案）；
  * - 主动关闭 → 搜索词与选择集均清空；被二次确认对话框挤占 → 均保留；Activity 重建 →
  *   均保留但选择器本体关闭（由调用方与 ViewModel 共同保证）。
  */
@@ -347,10 +356,16 @@ fun LocalAppPickerSheet(
                 // 枚举超时未回：转圈换明确提示。放 loaded 判定之前——超时通常发生在
                 // 首次加载，那时 loaded 还是 false，会被上面那个转圈分支吃掉
                 slow && !loading -> LocalPickerSlow(onRetry = onRefresh)
-                // 首次加载（还没成功加载过）或刷新中且列表为空：只出转圈，不显示空态
-                !loaded || (loading && apps.isEmpty()) -> CenteredLoading(
-                    stringResource(R.string.app_manager_loading),
-                )
+                // 首次加载（还没成功加载过）或刷新中且列表为空：只出转圈，不显示空态。
+                // 占位撑到列表的最大高度：数据到达时浮层高度不变，搜索框留在原地
+                !loaded || (loading && apps.isEmpty()) -> Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(LocalPickerBodyHeight),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CenteredLoading(stringResource(R.string.app_manager_loading))
+                }
 
                 filtered.isEmpty() -> LocalPickerEmpty(apps.isEmpty())
                 else -> LocalAppList(
@@ -392,7 +407,7 @@ private fun LocalAppList(
     // 列表区限高 400dp：下拉刷新的刷新头在这个高度内增长，把列表往下推；
     // 若不限高，头部增高会撑大整个 BottomSheet 内容——表现为「整个浮层连标题一起升起」
     // （PullToRefresh 内部是 Column { 刷新头; 内容 }，头部长高就往下挤内容）
-    Box(modifier = Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
+    Box(modifier = Modifier.fillMaxWidth().heightIn(max = LocalPickerBodyHeight)) {
         PullToRefresh(
             // isRefreshing 不接数据层，理由与设备侧列表相同（见 AppManagerListPage）：
             // 组件库的 Refreshing 态会把回弹拆成「保持展开 → 收起」两段，速度非单调回升，
