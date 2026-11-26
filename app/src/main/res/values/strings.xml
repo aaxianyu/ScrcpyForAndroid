@@ -1129,6 +1129,7 @@
     <string name="app_compare_section_version">Version updates | %1$d</string>
     <string name="app_compare_section_presence_local">Only on this device | %1$d</string>
     <string name="app_compare_section_presence_remote">Only on ADB device | %1$d</string>
+    <string name="app_compare_section_ignored">Ignored | %1$d</string>
     <string name="app_compare_only_this_device">This device only | %1$s</string>
     <string name="app_compare_only_adb_device">ADB device only | %1$s</string>
     <string name="app_compare_only_this_device_plain">This device only</string>
@@ -1153,6 +1154,7 @@
     <string name="app_compare_update_selected">Update %1$d app(s)</string>
     <string name="app_compare_export_selected">Export %1$d app(s)</string>
     <string name="app_compare_no_version_diff">No version differences</string>
+    <string name="app_compare_no_version_diff_all_ignored">All differences ignored</string>
     <string name="app_compare_no_presence_diff">No installation differences</string>
     <string name="app_compare_export_done">Exported %1$d app(s)</string>
     <string name="app_compare_export_partial">%1$d exported, %2$d failed: %3$s</string>
@@ -1161,6 +1163,8 @@
     <string name="app_compare_row_install">Install</string>
     <string name="app_compare_row_update">Update</string>
     <string name="app_compare_row_export">Export</string>
+    <string name="app_compare_row_ignore">Ignore</string>
+    <string name="app_compare_row_unignore">Unignore</string>
     <string name="app_compare_version_unknown">Version unknown</string>
     <string name="app_compare_version_prefix">Version:\u0020</string>
     <string name="app_compare_size_prefix">Size:\u0020</string>

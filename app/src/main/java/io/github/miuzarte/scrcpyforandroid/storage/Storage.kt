@@ -10,4 +10,5 @@ object Storage {
     val scrcpyProfiles: ScrcpyProfiles by lazy { ScrcpyProfiles(AppRuntime.context) }
     val adbClientData: AdbClientData by lazy { AdbClientData(AppRuntime.context) }
     val commandBookmarks: CommandBookmarks by lazy { CommandBookmarks(AppRuntime.context) }
+    val appCompareSettings: AppCompareSettings by lazy { AppCompareSettings(AppRuntime.context) }
 }

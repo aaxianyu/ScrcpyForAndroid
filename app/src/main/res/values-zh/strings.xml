@@ -1128,6 +1128,7 @@
     <string name="app_compare_section_version">版本更新 | %1$d</string>
     <string name="app_compare_section_presence_local">仅本机存在 | %1$d</string>
     <string name="app_compare_section_presence_remote">仅 ADB 设备存在 | %1$d</string>
+    <string name="app_compare_section_ignored">已忽略 | %1$d</string>
     <string name="app_compare_only_this_device">仅本机 | %1$s</string>
     <string name="app_compare_only_adb_device">仅 ADB 设备 | %1$s</string>
     <string name="app_compare_only_this_device_plain">仅本机存在</string>
@@ -1152,6 +1153,7 @@
     <string name="app_compare_update_selected">更新 %1$d 个应用</string>
     <string name="app_compare_export_selected">导出 %1$d 个应用</string>
     <string name="app_compare_no_version_diff">没有版本差异</string>
+    <string name="app_compare_no_version_diff_all_ignored">差异已全部忽略</string>
     <string name="app_compare_no_presence_diff">没有安装差异</string>
     <string name="app_compare_export_done">已导出 %1$d 个应用</string>
     <string name="app_compare_export_partial">已导出 %1$d 个，失败 %2$d 个：%3$s</string>
@@ -1160,6 +1162,8 @@
     <string name="app_compare_row_install">安装</string>
     <string name="app_compare_row_update">更新</string>
     <string name="app_compare_row_export">导出</string>
+    <string name="app_compare_row_ignore">忽略</string>
+    <string name="app_compare_row_unignore">取消忽略</string>
     <string name="app_compare_version_unknown">版本未知</string>
     <string name="app_compare_version_prefix">版本:\u0020</string>
     <string name="app_compare_size_prefix">大小:\u0020</string>

@@ -79,10 +79,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.state.ToggleableState
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.withStyle
 
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -117,6 +115,7 @@ import io.github.miuzarte.scrcpyforandroid.constants.UiSpacing
 import io.github.miuzarte.scrcpyforandroid.nativecore.NativeAdbService
 import io.github.miuzarte.scrcpyforandroid.services.AppRuntime
 import io.github.miuzarte.scrcpyforandroid.storage.AppSettings
+import io.github.miuzarte.scrcpyforandroid.storage.Storage.appCompareSettings
 import io.github.miuzarte.scrcpyforandroid.storage.Storage.appSettings
 import io.github.miuzarte.scrcpyforandroid.ui.BlurredBar
 import io.github.miuzarte.scrcpyforandroid.ui.LocalBlurMode
@@ -187,6 +186,12 @@ internal data class CompareRow(
     /** 大小取 ADB 设备那一侧：版本行看目标侧，单边行看实际存在的一侧。 */
     val sizeOnRemote: Boolean = false,
     val update: Boolean = false,
+)
+
+/** 行内小字动作：版本类行在大小后面贴「忽略 / 取消忽略」；没有大小可写时动作单独占一行。 */
+private data class InlineRowAction(
+    val label: String,
+    val onClick: () -> Unit,
 )
 
 /**
@@ -341,6 +346,8 @@ internal fun AppCompareScreen() {
     }
 
     val uiState by DeviceAppRepository.uiState.collectAsState()
+    // 忽略名单按包名全局一份：不区分设备、不区分方向，取消前一直生效
+    val ignoredPackages by appCompareSettings.ignoredPackages.collectAsState()
     // 从入口直达这一页时没人替它触发远端加载
     SideEffect { DeviceAppRepository.onEnter(currentDeviceKey()) }
     var localApps by remember { mutableStateOf<List<LocalApp>>(emptyList()) }
@@ -353,24 +360,11 @@ internal fun AppCompareScreen() {
     var versionCollapsed by remember { mutableStateOf(false) }
     // 「仅本机存在 / 仅 ADB 设备存在」默认收起：几百行单边安装的应用没必要一进来就铺满
     var presenceCollapsed by remember { mutableStateOf(true) }
-    // 展开动画落定后才挂后半段行：那几行都在视口外，晚半秒出现看不出来；
-    // 挂早了它们会先挤在顶部，再被正在长高的前段推下去
-    var versionTailShown by remember { mutableStateOf(false) }
-    var presenceTailShown by remember { mutableStateOf(false) }
-    LaunchedEffect(versionCollapsed) {
-        versionTailShown = false
-        if (!versionCollapsed) {
-            delay(SECTION_SETTLE_MS)
-            versionTailShown = true
-        }
-    }
-    LaunchedEffect(presenceCollapsed) {
-        presenceTailShown = false
-        if (!presenceCollapsed) {
-            delay(SECTION_SETTLE_MS)
-            presenceTailShown = true
-        }
-    }
+    // 「已忽略」默认收起：它是个备忘录，不是这一页的主要内容
+    var ignoredCollapsed by remember { mutableStateOf(true) }
+    val versionTailShown = rememberTailShown(versionCollapsed)
+    val presenceTailShown = rememberTailShown(presenceCollapsed)
+    val ignoredTailShown = rememberTailShown(ignoredCollapsed)
     var confirmOpen by remember { mutableStateOf(false) }
     // 待执行的行：底部按钮带整批，行尾按钮带单条，确认窗与执行都按这份列表走
     var pendingRows by remember { mutableStateOf<List<CompareRow>>(emptyList()) }
@@ -720,11 +714,18 @@ internal fun AppCompareScreen() {
         if (localReady) comparePresenceRows(direction, localApps, uiState.apps) else emptyList()
     }
     // 装成功的行先撤下：远端列表要等刷新回来才知道设备已经变新
-    val versionRows = remember(versionRowsRaw, installedPackages, direction) {
+    val versionCandidates = remember(versionRowsRaw, installedPackages, direction) {
         versionRowsRaw.withoutInstalled(direction, installedPackages)
     }
     val presenceRows = remember(presenceRowsRaw, installedPackages, direction) {
         presenceRowsRaw.withoutInstalled(direction, installedPackages)
+    }
+    // 忽略名单只切版本候选：单边安装行本来就不在「版本更新」里，不归它管
+    val ignoredRows = remember(versionCandidates, ignoredPackages) {
+        versionCandidates.filter { it.packageName in ignoredPackages }
+    }
+    val versionRows = remember(versionCandidates, ignoredPackages) {
+        versionCandidates.filterNot { it.packageName in ignoredPackages }
     }
     // 远端数据跟上后清空：同一个包以后又落后于设备时不该被上一轮的结果挡住
     LaunchedEffect(versionRowsRaw, presenceRowsRaw, direction) {
@@ -750,6 +751,8 @@ internal fun AppCompareScreen() {
     val selectedCount = selection.size
     val allSelected = allRows.isNotEmpty() && allRows.all { it.packageName in selection }
     val noVersionDiff = stringResource(R.string.app_compare_no_version_diff)
+    // 候选存在但全在忽略名单里时不能说「没有版本差异」
+    val noVersionDiffAllIgnored = stringResource(R.string.app_compare_no_version_diff_all_ignored)
     val noPresenceDiff = stringResource(R.string.app_compare_no_presence_diff)
     // 本机枚举或远端加载进行中时显示载入卡；远端不可用由 dataReady 抑制空态文案
     val loading = (localLoading && localApps.isEmpty()) ||
@@ -759,6 +762,10 @@ internal fun AppCompareScreen() {
         CompareDirection.LOCAL_TO_REMOTE -> R.string.app_compare_row_install
         CompareDirection.REMOTE_TO_LOCAL -> R.string.app_compare_row_export
     }
+
+    // 设备上已有旧版说「更新」，首次装才说「安装」
+    fun actionLabel(row: CompareRow): Int =
+        if (row.update) R.string.app_compare_row_update else rowActionLabelRes
 
     fun askSingle(row: CompareRow) {
         if (!dataReady) {
@@ -784,6 +791,11 @@ internal fun AppCompareScreen() {
     fun enterSelect(packageName: String) {
         selectMode = true
         if (packageName !in selection) selection.add(packageName)
+    }
+
+    // 点「忽略」立即落盘：行随 StateFlow 换到已忽略区块
+    fun setIgnored(row: CompareRow, ignored: Boolean) {
+        scope.launch { appCompareSettings.setIgnored(row.packageName, ignored) }
     }
 
     fun toggleSection(rows: List<CompareRow>) {
@@ -1260,7 +1272,7 @@ internal fun AppCompareScreen() {
                         animatedRows = animatedRowCount,
                         loading = loading || !localReady,
                         showEmpty = dataReady,
-                        emptyText = noVersionDiff,
+                        emptyText = if (ignoredRows.isEmpty()) noVersionDiff else noVersionDiffAllIgnored,
                         rowContent = { row, shape ->
                             CompareRowItem(
                                 row = row,
@@ -1269,19 +1281,18 @@ internal fun AppCompareScreen() {
                                 onToggle = { toggleRow(row.packageName) },
                                 onEnterSelect = { enterSelect(row.packageName) },
                                 onAction = { askSingle(row) },
-                                // 设备上已有旧版的这一行说「更新」，首次装才说「安装」
-                                actionLabelRes = if (row.update) {
-                                    R.string.app_compare_row_update
-                                } else {
-                                    rowActionLabelRes
-                                },
+                                actionLabelRes = actionLabel(row),
                                 actionEnabled = dataReady,
                                 icon = compareIcon(row, localByPackage),
                                 shape = shape,
+                                inlineAction = InlineRowAction(
+                                    label = stringResource(R.string.app_compare_row_ignore),
+                                    onClick = { setIgnored(row, true) },
+                                ),
                             )
                         },
                     )
-                    // 分割线只在这两个区块之间：末块收起时页面底部不需要收口线
+                    // 分割线放在区块之间：末块收起时页面底部不需要收口线
                     item {
                         HorizontalDivider(
                             modifier = Modifier.padding(vertical = UiSpacing.PageVertical),
@@ -1335,6 +1346,58 @@ internal fun AppCompareScreen() {
                             )
                         },
                     )
+                    if (ignoredRows.isNotEmpty()) {
+                        // 没有已忽略的候选就不占位置：这块是备忘录，空的时候不该顶在页面底部
+                        item {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(vertical = UiSpacing.PageVertical),
+                                color = colorScheme.dividerLine.copy(alpha = 0.7f),
+                            )
+                        }
+                        item {
+                            CompareSectionHeader(
+                                title = stringResource(R.string.app_compare_section_ignored, ignoredRows.size),
+                                rows = ignoredRows,
+                                selection = selection,
+                                selectMode = false,
+                                collapsed = ignoredCollapsed,
+                                onToggleCollapse = {
+                                    ignoredCollapsed = !ignoredCollapsed
+                                },
+                                onToggleSection = {},
+                                modifier = Modifier.padding(bottom = UiSpacing.PageItem),
+                            )
+                        }
+                        compareSectionRows(
+                            rows = ignoredRows,
+                            collapsed = ignoredCollapsed,
+                            showTail = ignoredTailShown,
+                            animatedRows = animatedRowCount,
+                            loading = loading || !localReady,
+                            // 区块本身只在有行时出现，空态文案用不上
+                            showEmpty = false,
+                            emptyText = "",
+                            rowContent = { row, shape ->
+                                CompareRowItem(
+                                    row = row,
+                                    checked = false,
+                                    selectMode = false,
+                                    allowSelect = false,
+                                    onToggle = {},
+                                    onEnterSelect = {},
+                                    onAction = { askSingle(row) },
+                                    actionLabelRes = actionLabel(row),
+                                    actionEnabled = dataReady,
+                                    icon = compareIcon(row, localByPackage),
+                                    shape = shape,
+                                    inlineAction = InlineRowAction(
+                                        label = stringResource(R.string.app_compare_row_unignore),
+                                        onClick = { setIgnored(row, false) },
+                                    ),
+                                )
+                            },
+                        )
+                    }
                 }
             }
             TransferProgressDialog(
@@ -1735,6 +1798,9 @@ private fun CompareRowItem(
     actionEnabled: Boolean,
     icon: ImageBitmap?,
     shape: Shape = RectangleShape,
+    // 已忽略区块不参与多选，长按也不该把人拽进选择态
+    allowSelect: Boolean = true,
+    inlineAction: InlineRowAction? = null,
 ) {
     Column(
         modifier = Modifier
@@ -1743,7 +1809,7 @@ private fun CompareRowItem(
             .background(colorScheme.surfaceContainer)
             .combinedClickable(
                 onClick = { if (selectMode) onToggle() },
-                onLongClick = { if (!selectMode) onEnterSelect() },
+                onLongClick = { if (allowSelect && !selectMode) onEnterSelect() },
             ),
     ) {
         Row(
@@ -1768,7 +1834,7 @@ private fun CompareRowItem(
                         CompareBadge(text = stringResource(R.string.app_manager_split_badge))
                     }
                 }
-                CompareRowDetail(row = row)
+                CompareRowDetail(row = row, inlineAction = inlineAction)
             }
             if (selectMode) {
                 Checkbox(state = ToggleableState(checked), onClick = null)
@@ -1807,6 +1873,23 @@ private fun compareRowShape(index: Int, count: Int): Shape {
         index == count - 1 -> RoundedCornerShape(bottomStart = radius, bottomEnd = radius)
         else -> RectangleShape
     }
+}
+
+/**
+ * 展开动画落定后才挂后半段行：那几行都在视口外，晚半秒出现看不出来；
+ * 挂早了它们会先挤在顶部，再被正在长高的前段推下去。
+ */
+@Composable
+private fun rememberTailShown(collapsed: Boolean): Boolean {
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(collapsed) {
+        shown = false
+        if (!collapsed) {
+            delay(SECTION_SETTLE_MS)
+            shown = true
+        }
+    }
+    return shown
 }
 
 /** 把当前区块的行铺进 LazyColumn：前 [animatedRows] 行（不少于 [ANIMATION_ROW_LIMIT]）在同一条 item 里整体做展开/收起动画，其余行逐行懒加载。 */
@@ -1953,7 +2036,7 @@ private fun CompareBottomBar(
 }
 
 @Composable
-private fun CompareRowDetail(row: CompareRow) {
+private fun CompareRowDetail(row: CompareRow, inlineAction: InlineRowAction?) {
     val local = row.localVersion
     val remote = row.remoteVersion
     if (row.presence) {
@@ -1976,16 +2059,7 @@ private fun CompareRowDetail(row: CompareRow) {
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        val size = if (row.presenceOnRemote) row.remoteSizeBytes else row.localSizeBytes
-        if (size > 0) {
-            Text(
-                text = stringResource(R.string.app_compare_size_prefix) + SizeFormat.humanReadable(size),
-                style = textStyles.footnote2,
-                color = colorScheme.onSurfaceVariantSummary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        CompareSizeLine(if (row.presenceOnRemote) row.remoteSizeBytes else row.localSizeBytes, null)
         return
     }
     if (local != null && remote != null) {
@@ -1995,33 +2069,14 @@ private fun CompareRowDetail(row: CompareRow) {
         val newerVersion = if (localWins) local else remote
         val targetSize = if (localWins) row.localSizeBytes else row.remoteSizeBytes
         // 旧版本在前、新版本在后：一次升级读一行
-        val versionLine = buildAnnotatedString {
-            withStyle(SpanStyle(color = colorScheme.onSurfaceVariantSummary)) {
-                append(stringResource(R.string.app_compare_version_prefix))
-                append(olderVersion)
-                append(" → ")
-            }
-            // 新旧同字阶，新版本只靠主色区分
-            withStyle(SpanStyle(color = colorScheme.primary)) {
-                append(newerVersion)
-            }
-        }
         Text(
-            text = versionLine,
+            text = stringResource(R.string.app_compare_version_prefix) + olderVersion + " → " + newerVersion,
             style = textStyles.footnote2,
+            color = colorScheme.onSurfaceVariantSummary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        if (targetSize > 0) {
-            Text(
-                text = stringResource(R.string.app_compare_size_prefix) +
-                    SizeFormat.humanReadable(targetSize),
-                style = textStyles.footnote2,
-                color = colorScheme.onSurfaceVariantSummary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        CompareSizeLine(targetSize, inlineAction)
         return
     }
     // 有一侧没报版本：写能确定的那半句，两侧都缺时明说不知道
@@ -2037,15 +2092,41 @@ private fun CompareRowDetail(row: CompareRow) {
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
     )
-    val knownSize = if (row.sizeOnRemote) row.remoteSizeBytes else row.localSizeBytes
-    if (knownSize > 0) {
-        Text(
-            text = stringResource(R.string.app_compare_size_prefix) + SizeFormat.humanReadable(knownSize),
-            style = textStyles.footnote2,
-            color = colorScheme.onSurfaceVariantSummary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+    CompareSizeLine(if (row.sizeOnRemote) row.remoteSizeBytes else row.localSizeBytes, inlineAction)
+}
+
+/** 大小行；有 [inlineAction] 时动作贴在同一行末尾，行高不变；没有大小可写时动作自己占一行。 */
+@Composable
+private fun CompareSizeLine(sizeBytes: Long, inlineAction: InlineRowAction?) {
+    if (sizeBytes <= 0 && inlineAction == null) return
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (sizeBytes > 0) {
+            Text(
+                text = stringResource(R.string.app_compare_size_prefix) + SizeFormat.humanReadable(sizeBytes),
+                modifier = Modifier.weight(1f, fill = false),
+                style = textStyles.footnote2,
+                color = colorScheme.onSurfaceVariantSummary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (inlineAction != null) Spacer(Modifier.width(UiSpacing.Small))
+        }
+        if (inlineAction != null) {
+            Text(
+                text = inlineAction.label,
+                style = textStyles.footnote2,
+                // 动作是这一行唯一的蓝字，版本和大小保持灰色
+                color = colorScheme.primary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .clickable(
+                        onClickLabel = inlineAction.label,
+                        role = Role.Button,
+                        onClick = inlineAction.onClick,
+                    )
+                    .padding(horizontal = UiSpacing.Small),
+            )
+        }
     }
 }
 
