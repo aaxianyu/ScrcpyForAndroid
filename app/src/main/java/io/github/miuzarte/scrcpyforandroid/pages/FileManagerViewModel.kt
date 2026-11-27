@@ -248,7 +248,7 @@ internal class FileManagerViewModel: ViewModel() {
         val current = _currentPath.value
         if (current == ROOT_REMOTE_PATH) return false
         markUserNavigation()
-        val parent = current.substringBeforeLast('/', ROOT_REMOTE_PATH)
+        val parent = normalizePath(current.substringBeforeLast('/', ""))
         _currentPath.value = parent
         trimHistory(parent)
         return true
