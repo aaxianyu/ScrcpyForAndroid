@@ -88,6 +88,15 @@ object FileManagerService {
     private val listLineRegex = Regex(
         """^\s*(\d+)\s+([\-bcdlps][rwxstST-]{9})\s+(\d+)\s+(\S+)\s+(\S+)\s+(\d+)\s+(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})\s+(.+)$""",
     )
+
+    /**
+     * 设备端探测主外部存储：依次尝试 `$EXTERNAL_STORAGE` 与常见挂载点，`cd` 成功后用 `pwd`
+     * 输出当前目录；只使用 POSIX 的 `[ -n ]`、`cd`、`pwd`。
+     */
+    private const val PROBE_MAIN_STORAGE =
+        "for p in \"\$EXTERNAL_STORAGE\" /storage/emulated/0 /sdcard /mnt/sdcard; do " +
+            "[ -n \"\$p\" ] && cd \"\$p\" 2>/dev/null && { pwd; exit; }; done; echo /"
+
     private val sizeFormatter = DecimalFormat("0.00")
 
     suspend fun listDirectory(path: String): List<RemoteFileEntry> = withContext(Dispatchers.IO) {
@@ -104,6 +113,19 @@ object FileManagerService {
                     .thenBy { it.name.lowercase() },
             )
             .toList()
+    }
+
+    /**
+     * 设备的主外部存储目录；探测失败退回 `/`。
+     */
+    suspend fun resolveInitialDirectory(): String = withContext(Dispatchers.IO) {
+        val resolved = runCatching {
+            NativeAdbService.shell(PROBE_MAIN_STORAGE, timeoutMs = 5_000L)
+        }.getOrNull()
+            ?.lineSequence()
+            ?.map(String::trim)
+            ?.lastOrNull { it.isNotBlank() }
+        if (resolved != null && resolved.startsWith("/")) resolved else "/"
     }
 
     suspend fun stat(path: String): RemoteFileStat = withContext(Dispatchers.IO) {

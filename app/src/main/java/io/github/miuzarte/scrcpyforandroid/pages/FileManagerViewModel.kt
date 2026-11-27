@@ -10,6 +10,7 @@ import io.github.miuzarte.scrcpyforandroid.services.*
 import io.github.miuzarte.scrcpyforandroid.storage.BundleSyncDelegate
 import io.github.miuzarte.scrcpyforandroid.storage.Storage.appSettings
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -41,6 +42,24 @@ internal class FileManagerViewModel: ViewModel() {
 
     private val pathHistory = ArrayDeque<String>().apply { addLast(INITIAL_REMOTE_PATH) }
     private val historyCapacity = 20
+
+    private val _deviceEpoch = MutableStateFlow(0)
+
+    /** 换设备时自增：路径没变也要重新加载，文件页以此作为加载信号。 */
+    val deviceEpoch: StateFlow<Int> = _deviceEpoch.asStateFlow()
+
+    private var activeDeviceAddress: String? = null
+    private var deviceSwitchJob: Job? = null
+
+    /** 换设备时立即自增（早于探测完成）：在途的旧设备加载结果不能回填新设备缓存。 */
+    private var deviceGeneration = 0
+
+    /** 探测期间用户已手动导航：探测结果不再覆盖用户选的路径。 */
+    private var userNavigatedDuringProbe = false
+
+    private fun markUserNavigation() {
+        if (deviceSwitchJob?.isActive == true) userNavigatedDuringProbe = true
+    }
 
     private fun addToHistory(path: String) {
         pathHistory.remove(path)
@@ -75,13 +94,14 @@ internal class FileManagerViewModel: ViewModel() {
         val highlightIndex: Int,
     )
 
-    val breadcrumbState: StateFlow<BreadcrumbState> = _currentPath
-        .map { current ->
-            val longest = longestHistoricalPrefix(current)
-            val stack = buildPathStack(longest)
-            val highlight = buildPathStack(current).lastIndex
-            BreadcrumbState(stack = stack, highlightIndex = highlight)
-        }
+    // 面包屑读的是非响应式的 pathHistory；换设备清历史后若探测路径与旧路径相同，
+    // _currentPath 不会发射，所以把 deviceEpoch 也并入触发源，保证换设备必重算。
+    val breadcrumbState: StateFlow<BreadcrumbState> = combine(_currentPath, _deviceEpoch) { current, _ ->
+        val longest = longestHistoricalPrefix(current)
+        val stack = buildPathStack(longest)
+        val highlight = buildPathStack(current).lastIndex
+        BreadcrumbState(stack = stack, highlightIndex = highlight)
+    }
         .stateIn(
             viewModelScope,
             SharingStarted.Eagerly,
@@ -180,6 +200,12 @@ internal class FileManagerViewModel: ViewModel() {
 
     init {
         asBundleSync.start()
+        viewModelScope.launch {
+            AppRuntime.currentDeviceAddress
+                .filterNotNull()
+                .distinctUntilChanged()
+                .collect { address -> onDeviceChanged(address) }
+        }
     }
 
     override fun onCleared() {
@@ -187,9 +213,41 @@ internal class FileManagerViewModel: ViewModel() {
         runBlocking(Dispatchers.IO) { asBundleSync.flush() }
     }
 
+    /**
+     * 换设备：清掉上一台设备的目录缓存、位置与详情，问出新设备的主外部存储，再让页面重新加载。
+     * 同一地址重连不会走到这里（[AppRuntime.currentDeviceAddress] 的值没变）。
+     */
+    private fun onDeviceChanged(address: String) {
+        if (address == activeDeviceAddress) return
+        activeDeviceAddress = address
+        deviceGeneration += 1
+        userNavigatedDuringProbe = false
+        _directoryCache.value = emptyMap()
+        _directoryScrollCache.value = emptyMap()
+        pathHistory.clear()
+        _errorText.value = null
+        _isRefreshing.value = false
+        _loading.value = true
+        clearDetailsInternal()
+        _showDetailsSheet.value = false
+        // 待 SAF 消费的下载请求绑定旧设备的路径/快照，不能带到新设备上执行。
+        _pendingTreeDownload.value = null
+        deviceSwitchJob?.cancel()
+        deviceSwitchJob = viewModelScope.launch {
+            val startPath = normalizePath(FileManagerService.resolveInitialDirectory())
+            if (activeDeviceAddress != address) return@launch
+            if (!userNavigatedDuringProbe) {
+                addToHistory(startPath)
+                _currentPath.value = startPath
+            }
+            _deviceEpoch.update { it + 1 }
+        }
+    }
+
     fun navigateUp(): Boolean {
         val current = _currentPath.value
         if (current == ROOT_REMOTE_PATH) return false
+        markUserNavigation()
         val parent = current.substringBeforeLast('/', ROOT_REMOTE_PATH)
         _currentPath.value = parent
         trimHistory(parent)
@@ -197,6 +255,7 @@ internal class FileManagerViewModel: ViewModel() {
     }
 
     fun jumpToPath(rawPath: String) {
+        markUserNavigation()
         val normalized = normalizePath(rawPath)
         _currentPath.value = normalized
         addToHistory(normalized)
@@ -204,6 +263,7 @@ internal class FileManagerViewModel: ViewModel() {
     }
 
     private fun pushPath(path: String) {
+        markUserNavigation()
         _currentPath.value = path
         addToHistory(path)
         trimHistory(path)
@@ -217,13 +277,16 @@ internal class FileManagerViewModel: ViewModel() {
 
             entry.kind == RemoteFileKind.Link || entry.symlinkTarget != null -> {
                 viewModelScope.launch {
+                    val generation = deviceGeneration
                     val targetPath = resolveLinkTarget(entry)
+                    if (generation != deviceGeneration) return@launch
                     if (targetPath == null) {
                         AppRuntime.snackbar(R.string.fm_snack_link_unavailable)
                         return@launch
                     }
                     val result = runCatching { FileManagerService.stat(targetPath) }
                     withContext(Dispatchers.Main) {
+                        if (generation != deviceGeneration) return@withContext
                         result.onSuccess { targetStat ->
                             if (isDirectoryStat(targetStat)) jumpToPath(targetPath)
                             else AppRuntime.snackbar(R.string.fm_snack_not_dir)
@@ -243,19 +306,17 @@ internal class FileManagerViewModel: ViewModel() {
 
     suspend fun reloadCurrentDirectory(force: Boolean) {
         val path = currentPath.value
+        val generation = deviceGeneration
         val cached = _directoryCache.value[path]
         if (!force && cached != null) return
         _loading.value = cached == null
         _errorText.value = null
         val result = runCatching { FileManagerService.listDirectory(path) }
+        if (generation != deviceGeneration) return
         _loading.value = false
         _isRefreshing.value = false
         result.onSuccess { entries -> _directoryCache.update { cache -> cache + (path to entries) } }
             .onFailure { _errorText.value = it.message ?: it.javaClass.simpleName }
-    }
-
-    fun invalidateCacheForCurrentDirectory() {
-        _directoryCache.update { it - currentPath.value }
     }
 
     fun createFolder(folderName: String) {
@@ -265,13 +326,16 @@ internal class FileManagerViewModel: ViewModel() {
             return
         }
         viewModelScope.launch {
+            val path = currentPath.value
+            val generation = deviceGeneration
             val result = runCatching {
-                FileManagerService.createDirectory(currentPath.value, name)
+                FileManagerService.createDirectory(path, name)
             }
             withContext(Dispatchers.Main) {
+                if (generation != deviceGeneration) return@withContext
                 result.onSuccess {
                     AppRuntime.snackbar(R.string.fm_snack_folder_created)
-                    invalidateCacheForCurrentDirectory()
+                    _directoryCache.update { it - path }
                     _isRefreshing.value = true
                 }.onFailure { error ->
                     AppRuntime.snackbar(
@@ -285,15 +349,18 @@ internal class FileManagerViewModel: ViewModel() {
 
     fun uploadFile(context: Context, uri: Uri) {
         viewModelScope.launch {
+            val path = currentPath.value
+            val generation = deviceGeneration
             val result = runCatching {
                 context.contentResolver
                     .takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                FileManagerService.uploadFile(context, uri, currentPath.value)
+                FileManagerService.uploadFile(context, uri, path)
             }
             withContext(Dispatchers.Main) {
+                if (generation != deviceGeneration) return@withContext
                 result.onSuccess {
-                    AppRuntime.snackbar(R.string.fm_snack_uploaded, currentPath.value)
-                    invalidateCacheForCurrentDirectory()
+                    AppRuntime.snackbar(R.string.fm_snack_uploaded, path)
+                    _directoryCache.update { it - path }
                     _isRefreshing.value = true
                 }.onFailure { error ->
                     AppRuntime.snackbar(
@@ -306,24 +373,35 @@ internal class FileManagerViewModel: ViewModel() {
     }
 
     fun showEntryDetails(entry: RemoteFileEntry) {
+        val generation = deviceGeneration
         clearDetailsInternal()
         _selectedEntry.value = entry
         _showDetailsSheet.value = true
         _detailLoading.value = true
         viewModelScope.launch {
+            var openedSession: DirectorySnapshotSession? = null
             val statResult = runCatching { FileManagerService.stat(entry.fullPath) }
             val linkTargetPath = resolveLinkTarget(entry)
             val targetStatResult =
                 linkTargetPath?.let { runCatching { FileManagerService.stat(it) } }
             val snapshotResult =
-                if (entry.isDirectory) runCatching {
+                if (entry.isDirectory && generation == deviceGeneration) runCatching {
                     val session = DirectorySnapshotSession.open()
+                    openedSession = session
                     activeSnapshotSession = session
                     session.load(entry.fullPath)
                 }
                 else null
 
             withContext(Dispatchers.Main) {
+                if (generation != deviceGeneration) {
+                    val stale = openedSession
+                    if (stale != null) {
+                        if (activeSnapshotSession === stale) activeSnapshotSession = null
+                        viewModelScope.launch { runCatching { stale.interrupt() } }
+                    }
+                    return@withContext
+                }
                 _detailLoading.value = false
                 statResult
                     .onSuccess { _selectedStat.value = it }

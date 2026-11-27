@@ -44,8 +44,6 @@ import top.yukonga.miuix.kmp.overlay.OverlayBottomSheet
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 
-private const val INITIAL_REMOTE_PATH = "/storage/emulated/0"
-
 @Composable
 fun FileManagerScreen(
     bottomInnerPadding: Dp,
@@ -63,6 +61,7 @@ fun FileManagerScreen(
 
     val breadcrumbState by viewModel.breadcrumbState.collectAsState()
     val currentPath by viewModel.currentPath.collectAsState()
+    val deviceEpoch by viewModel.deviceEpoch.collectAsState()
     val cachedEntries by viewModel.cachedEntries.collectAsState()
     val loading by viewModel.loading.collectAsState()
     val isRefreshing by viewModel.isRefreshing.collectAsState()
@@ -85,7 +84,7 @@ fun FileManagerScreen(
     var showSortMenu by rememberSaveable { mutableStateOf(false) }
     var showPathDialog by rememberSaveable { mutableStateOf(false) }
     var showCreateFolderDialog by rememberSaveable { mutableStateOf(false) }
-    var pathInput by rememberSaveable { mutableStateOf(INITIAL_REMOTE_PATH) }
+    var pathInput by rememberSaveable { mutableStateOf("") }
     var newFolderName by rememberSaveable { mutableStateOf("") }
 
     val uploadLauncher =
@@ -100,7 +99,7 @@ fun FileManagerScreen(
         }
 
 
-    LaunchedEffect(currentPath) {
+    LaunchedEffect(currentPath, deviceEpoch) {
         viewModel.reloadCurrentDirectory(force = false)
     }
 
