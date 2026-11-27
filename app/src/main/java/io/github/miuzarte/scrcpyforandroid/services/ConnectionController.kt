@@ -38,6 +38,7 @@ internal class ConnectionController(
         stateStore.markDisconnected(cause = cause, statusLine = statusLine)
         AppRuntime.currentConnectionTarget = null
         AppRuntime.currentConnectedDevice = null
+        AppRuntime.currentDeviceAddress.value = null
         AppRuntime.currentConnectionProfileId.value = "global"
         runCatching { scrcpy.stop() }
         runCatching { adbCoordinator.disconnect() }
@@ -140,12 +141,12 @@ internal class ConnectionController(
         // 先作废按设备缓存的清单（应用 / 最近任务 / 编码器…）再广播连接状态：观察者
         // （自动刷新等）看到新状态时缓存已经清完，不会先拉一遍新数据又被清掉；
         // 同一地址重连保留缓存
-        scrcpy.listings.bindDevice(
-            NativeAdbService.connectedAddress()
-                ?: if (connectionType == DeviceConnectionType.USB) "usb:$deviceId" else "$host:$port",
-        )
+        val deviceAddress = NativeAdbService.connectedAddress()
+            ?: if (connectionType == DeviceConnectionType.USB) "usb:$deviceId" else "$host:$port"
+        scrcpy.listings.bindDevice(deviceAddress)
         stateStore.markConnected(target = target, scrcpyProfileId = scrcpyProfileId)
         AppRuntime.currentConnectionTarget = target
+        AppRuntime.currentDeviceAddress.value = deviceAddress
         AppRuntime.currentConnectionProfileId.value = scrcpyProfileId
 
         val info = adbCoordinator.fetchConnectedDeviceInfo(host, port)

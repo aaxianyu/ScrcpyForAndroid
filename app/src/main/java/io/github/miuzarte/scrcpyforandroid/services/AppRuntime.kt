@@ -82,6 +82,11 @@ object AppRuntime {
     // 当前设备使用的 profile ID (session 级, 脱离快捷设备独立运作)
     val currentConnectionProfileId = MutableStateFlow("global")
 
+    // 当前 ADB 连接的设备地址（与 Scrcpy.listings.bindDevice 同形：host:port / usb:<id>）。
+    // 文件页据此判断是否换了设备：断开置 null；重连同一地址时值恢复为原值，消费方按
+    // distinctUntilChanged 不会当成换设备。
+    val currentDeviceAddress = MutableStateFlow<String?>(null)
+
     private val sessionLock = Any()
     private var sessionServices: DeviceConnectionServices? = null
 
@@ -140,6 +145,7 @@ object AppRuntime {
             scrcpy = null
             currentConnectionTarget = null
             currentConnectedDevice = null
+            currentDeviceAddress.value = null
         }
     }
 
