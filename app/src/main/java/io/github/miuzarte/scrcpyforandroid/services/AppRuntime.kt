@@ -36,6 +36,7 @@ object AppRuntime {
         appContext = context.applicationContext
         registerForegroundCallbacks()
         AdbMdnsDiscoverer.init(appContext)
+        FileManagerPreload.start()
         initialized = true
     }
 
@@ -83,8 +84,8 @@ object AppRuntime {
     val currentConnectionProfileId = MutableStateFlow("global")
 
     // 当前 ADB 连接的设备地址（与 Scrcpy.listings.bindDevice 同形：host:port / usb:<id>）。
-    // 文件页据此判断是否换了设备：断开置 null；重连同一地址时值恢复为原值，消费方按
-    // distinctUntilChanged 不会当成换设备。
+    // 文件页据此判断是否换了设备：断开置 null；重连同一地址时值恢复为原值，消费方靠
+    // 与自身记录的地址比较来区分「换设备」与「同设备重连」。
     val currentDeviceAddress = MutableStateFlow<String?>(null)
 
     private val sessionLock = Any()

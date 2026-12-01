@@ -329,6 +329,17 @@ internal class FileManagerViewModel: ViewModel() {
         transferRootPath = INITIAL_REMOTE_PATH
         exitSelection()
         deviceSwitchJob?.cancel()
+        // 连接后预热的首个目录直接可用：首次进入文件页不必再等一次探测加一次 ls
+        val preloaded = FileManagerPreload.consume(address)
+        if (preloaded != null) {
+            val startPath = normalizePath(preloaded.path)
+            transferRootPath = startPath
+            _directoryCache.value = mapOf(startPath to preloaded.entries)
+            _currentPath.value = startPath
+            _loading.value = false
+            _deviceEpoch.update { it + 1 }
+            return
+        }
         deviceSwitchJob = viewModelScope.launch {
             val startPath = normalizePath(FileManagerService.resolveInitialDirectory())
             if (activeDeviceAddress != address) return@launch
