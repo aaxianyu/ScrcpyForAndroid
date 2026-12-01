@@ -134,6 +134,7 @@ fun FileManagerScreen(
     val loading by viewModel.loading.collectAsState()
     val isRefreshing by viewModel.isRefreshing.collectAsState()
     val errorText by viewModel.errorText.collectAsState()
+    val deviceConnected by viewModel.deviceConnected.collectAsState()
     val displayedEntries by viewModel.displayedEntries.collectAsState()
     val sortField by viewModel.sortField.collectAsState()
     val sortDescending by viewModel.sortDescending.collectAsState()
@@ -366,6 +367,7 @@ fun FileManagerScreen(
                     loading = loading && cachedEntries == null,
                     isRefreshing = isRefreshing,
                     errorText = if (cachedEntries == null) errorText else null,
+                    deviceDisconnected = !deviceConnected,
                     displayedEntries = displayedEntries,
                     pullToRefreshState = pullToRefreshState,
                     listState = listState,
@@ -933,6 +935,7 @@ private fun FileManagerPage(
     loading: Boolean,
     isRefreshing: Boolean,
     errorText: String?,
+    deviceDisconnected: Boolean,
     displayedEntries: List<RemoteFileEntry>,
     pullToRefreshState: PullToRefreshState,
     listState: LazyListState,
@@ -980,6 +983,12 @@ private fun FileManagerPage(
                         modifier = Modifier.fillMaxWidth(),
                     )
 
+                    // 断开且无缓存时列表区显示断开状态；已连接的空目录走下面的 fm_empty_dir
+                    deviceDisconnected && displayedEntries.isEmpty() -> FileManagerStatusCard(
+                        message = stringResource(R.string.fm_device_disconnected),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
                     errorText != null -> FileManagerStatusCard(
                         message = stringResource(R.string.fm_load_failed, errorText),
                         modifier = Modifier.fillMaxWidth(),
@@ -999,6 +1008,7 @@ private fun FileManagerPage(
                 scrollBehavior = scrollBehavior,
                 limitLandscapeWidth = false,
             ) {
+                // 断开且无缓存时 displayedEntries 为空，已被空列表条件覆盖
                 if (loading || errorText != null || displayedEntries.isEmpty()) {
                     item { FileStateContent() }
                 } else {

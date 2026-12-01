@@ -23,6 +23,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.atomic.AtomicBoolean
 
 private const val ROOT_REMOTE_PATH = "/"
 private const val INITIAL_REMOTE_PATH = "/storage/emulated/0"
@@ -66,6 +67,14 @@ internal class FileManagerViewModel: ViewModel() {
 
     private var activeDeviceAddress: String? = null
     private var deviceSwitchJob: Job? = null
+
+    private val _deviceConnected = MutableStateFlow(AppRuntime.currentDeviceAddress.value != null)
+
+    /** 设备是否连着：断开置 false，刷新失败与空列表据此显示断开提示。 */
+    val deviceConnected: StateFlow<Boolean> = _deviceConnected.asStateFlow()
+
+    /** 本次断开是否已弹过 snackbar；重连时复位，保证一次断开只提示一次。 */
+    private val _disconnectNoticeShown = AtomicBoolean(false)
 
     /** 换设备时立即自增（早于探测完成）：在途的旧设备加载结果不能回填新设备缓存。 */
     private var deviceGeneration = 0
@@ -280,10 +289,16 @@ internal class FileManagerViewModel: ViewModel() {
         // 下拉刷新属于发起时的目录：路径一变就收起，旧请求迟到不能把刷新态留在 true
         viewModelScope.launch { _currentPath.drop(1).collect { _isRefreshing.value = false } }
         viewModelScope.launch {
-            AppRuntime.currentDeviceAddress
-                .filterNotNull()
-                .distinctUntilChanged()
-                .collect { address -> onDeviceChanged(address) }
+            // StateFlow 本身只发射变化过的值：断开置 null、重连置回地址，两次都会到达这里
+            AppRuntime.currentDeviceAddress.collect { address ->
+                _deviceConnected.value = address != null
+                if (address == null) {
+                    // 断开：保留列表内容，重连同一设备时再静默重载
+                    _isRefreshing.value = false
+                } else {
+                    onDeviceAvailable(address)
+                }
+            }
         }
     }
 
@@ -293,8 +308,22 @@ internal class FileManagerViewModel: ViewModel() {
     }
 
     /**
+     * 连上设备：地址没变说明是断开后重连，静默重载当前目录；换设备走 [onDeviceChanged]。
+     */
+    private fun onDeviceAvailable(address: String) {
+        if (address != activeDeviceAddress) {
+            onDeviceChanged(address)
+            return
+        }
+        // 重连时撤掉断开提示；有缓存时无加载态，但仍重新拉取一次
+        _errorText.value = null
+        _disconnectNoticeShown.set(false)
+        viewModelScope.launch { reloadCurrentDirectory(force = true) }
+    }
+
+    /**
      * 换设备：清掉上一台设备的目录缓存、位置与详情，问出新设备的主外部存储，再让页面重新加载。
-     * 同一地址重连不会走到这里（[AppRuntime.currentDeviceAddress] 的值没变）。
+     * 预热结果可用时直接采用它，不再探测。同一地址重连不会走到这里，由 [onDeviceAvailable] 处理。
      */
     private fun onDeviceChanged(address: String) {
         if (address == activeDeviceAddress) return
@@ -304,6 +333,7 @@ internal class FileManagerViewModel: ViewModel() {
         _directoryCache.value = emptyMap()
         _directoryScrollCache.value = emptyMap()
         _errorText.value = null
+        _disconnectNoticeShown.set(false)
         _isRefreshing.value = false
         _loading.value = true
         detailRequest++
@@ -470,7 +500,21 @@ internal class FileManagerViewModel: ViewModel() {
             val visible = entries.mapTo(HashSet()) { it.fullPath }
             _selectedPaths.update { selected -> selected.filterTo(LinkedHashSet()) { it in visible } }
         }
-            .onFailure { _errorText.value = it.message ?: it.javaClass.simpleName }
+            .onFailure { error ->
+                // 链路已死就按断开处理：健康检查约 3 秒才更新 deviceConnected，等它会让首条
+                // 反馈变成技术性错误文案
+                val disconnected = !_deviceConnected.value || !NativeAdbService.isTransportAlive()
+                if (disconnected) {
+                    _deviceConnected.value = false
+                    _errorText.value = AppRuntime.stringResource(R.string.fm_device_disconnected)
+                    // 一次断开只提示一次，避免每次下拉都弹
+                    if (_disconnectNoticeShown.compareAndSet(false, true)) {
+                        AppRuntime.snackbar(R.string.fm_snack_device_disconnected)
+                    }
+                } else {
+                    _errorText.value = error.message ?: error.javaClass.simpleName
+                }
+            }
     }
 
     /**

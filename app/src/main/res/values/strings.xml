@@ -492,6 +492,8 @@
     <string name="fm_refreshing">Refreshing…</string>
     <string name="fm_refresh_done">Refresh done</string>
     <string name="fm_load_failed">Load failed: %1$s</string>
+    <string name="fm_device_disconnected">Device connection lost</string>
+    <string name="fm_snack_device_disconnected">Device disconnected. Pull down to retry.</string>
     <string name="fm_empty_dir">Empty directory</string>
     <string name="fm_file_details">File Details</string>
     <string name="fm_show_raw">Show raw</string>
