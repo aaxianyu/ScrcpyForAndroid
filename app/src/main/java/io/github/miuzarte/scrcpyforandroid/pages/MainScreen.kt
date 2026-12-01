@@ -13,8 +13,14 @@ import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -34,9 +40,12 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
@@ -47,9 +56,14 @@ import androidx.compose.ui.unit.sp
 import io.github.miuzarte.scrcpyforandroid.BuildConfig
 import io.github.miuzarte.scrcpyforandroid.NativeCoreFacade
 import io.github.miuzarte.scrcpyforandroid.R
+import io.github.miuzarte.scrcpyforandroid.appmanager.ui.AppManagerMotion
+import io.github.miuzarte.scrcpyforandroid.appmanager.ui.blurEffect
+import io.github.miuzarte.scrcpyforandroid.appmanager.ui.navigationBarBottomInset
+import io.github.miuzarte.scrcpyforandroid.appmanager.ui.rememberAnimationsDisabled
 import io.github.miuzarte.scrcpyforandroid.constants.UiMotion
 import io.github.miuzarte.scrcpyforandroid.nativecore.NativeAdbService
 import io.github.miuzarte.scrcpyforandroid.nativecore.UsbAdbSession
+import io.github.miuzarte.scrcpyforandroid.pages.filemanager.FilePreview
 import io.github.miuzarte.scrcpyforandroid.scrcpy.Scrcpy
 import io.github.miuzarte.scrcpyforandroid.services.*
 import io.github.miuzarte.scrcpyforandroid.storage.AppSettings
@@ -188,6 +202,8 @@ fun MainScreen() {
     }
     var pagerNavigationJob by remember { mutableStateOf<Job?>(null) }
     var isPagerNavigating by remember { mutableStateOf(false) }
+    // 导航请求序号：只有最新一次请求能给导航状态收尾，被取消的旧任务什么都不做
+    var pagerNavigationId by remember { mutableIntStateOf(0) }
     val currentTab = tabs[selectedTabIndex]
     val rootBackStack = rememberNavBackStack<RootScreen>(RootScreen.Home)
     val currentRootScreen = rootBackStack.lastOrNull() as? RootScreen ?: RootScreen.Home
@@ -195,6 +211,45 @@ fun MainScreen() {
     var lastExitBackPressAtMs by rememberSaveable { mutableLongStateOf(0L) }
     var fileTabCanNavigateUp by remember { mutableStateOf(false) }
     var fileTabNavigateUp by remember { mutableStateOf<(() -> Boolean)?>(null) }
+    // 文件页批量栏的挂载状态：退场动画期间保持挂载，底栏在这段时间继续让位
+    var fileBarMounted by remember { mutableStateOf(false) }
+    // 批量栏只在文件页顶替底栏；滑到别的页时底栏照常出现
+    val batchChromeActive = fileBarMounted && selectedTabIndex == MainBottomTabDestination.Files.ordinal
+    // 标准形态主 Tab 栏实测高度：选择模式下底栏槽位消失，提示条用这个高度补位，避免底栏回归时被顶起
+    var standardTabBarHeightPx by remember { mutableIntStateOf(0) }
+    // 悬浮底栏是叠加层，不参与 Scaffold 布局，提示条要按它的实测高度上抬才不会压在栏上
+    var floatingTabBarHeightPx by remember { mutableIntStateOf(0) }
+    // 预览件在退到后台之后才可能被外部应用读着：回到前台就算预览结束，把它删掉
+    val appLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(appLifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> FilePreview.onAppStopped()
+                Lifecycle.Event.ON_RESUME -> FilePreview.onAppResumed()
+                else -> Unit
+            }
+        }
+        appLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { appLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val animationsDisabled = rememberAnimationsDisabled()
+    // 批量模式下两根栏都不组合；退出批量模式重新挂载时 alpha 从 0 淡入
+    val floatingTabBarAlpha by animateFloatAsState(
+        targetValue = if (batchChromeActive) 0f else 1f,
+        animationSpec = tween(
+            durationMillis = if (animationsDisabled) 0 else AppManagerMotion.GROUP_BAR_EXIT_MS,
+            easing = FastOutSlowInEasing,
+        ),
+        label = "floatingTabBarAlpha",
+    )
+    val standardTabBarAlpha by animateFloatAsState(
+        targetValue = if (batchChromeActive) 0f else 1f,
+        animationSpec = tween(
+            durationMillis = if (animationsDisabled) 0 else AppManagerMotion.STANDARD_BAR_MS,
+            easing = FastOutSlowInEasing,
+        ),
+        label = "standardTabBarAlpha",
+    )
     var terminalGestureLock by remember { mutableStateOf(false) }
     var devicePreviewGestureLock by remember { mutableStateOf(false) }
     // F7「返回设备页」：本次切换临时关掉页面转场动画（0ms 瞬时收敛）
@@ -396,11 +451,10 @@ fun MainScreen() {
             return
         }
         pagerNavigationJob?.cancel()
+        val navigationId = ++pagerNavigationId
         selectedTabIndex = targetIndex
         isPagerNavigating = true
-        scope.launch {
-            val job = coroutineContext[Job]
-            pagerNavigationJob = job
+        pagerNavigationJob = scope.launch {
             try {
                 pagerState.animateScrollToPage(
                     page = targetIndex,
@@ -410,7 +464,7 @@ fun MainScreen() {
                     ),
                 )
             } finally {
-                if (pagerNavigationJob == job) {
+                if (pagerNavigationId == navigationId) {
                     isPagerNavigating = false
                     pagerNavigationJob = null
                     if (pagerState.currentPage != targetIndex) {
@@ -562,11 +616,14 @@ fun MainScreen() {
 
             Scaffold(
                 bottomBar = {
-                    if (!asBundle.floatingBottomBar) {
+                    if (!asBundle.floatingBottomBar && !batchChromeActive) {
                         // 底栏不跟随渐进模糊, 渐进模糊回退到高斯模糊, 没启用模糊则无模糊
                         BlurredBar(backdrop = blurBackdrop, allowProgressive = false) {
                             NavigationBar(
-                                modifier = Modifier.consumeBottomBarSwipes(),
+                                modifier = Modifier
+                                    .consumeBottomBarSwipes()
+                                    .onSizeChanged { standardTabBarHeightPx = it.height }
+                                    .graphicsLayer { alpha = standardTabBarAlpha },
                                 color =
                                     if (blurBackdrop != null) Color.Transparent
                                     else colorScheme.surface,
@@ -574,6 +631,7 @@ fun MainScreen() {
                                 tabs.forEach { tab ->
                                     NavigationBarItem(
                                         selected = currentTab == tab,
+                                        enabled = !batchChromeActive,
                                         onClick = {
                                             haptic.contextClick()
                                             navigateToTab(tab)
@@ -587,12 +645,30 @@ fun MainScreen() {
                     }
                 },
                 snackbarHost = {
-                    SnackbarHost(
-                        snackHostState,
-                        modifier = Modifier.onGloballyPositioned {
-                            AppRuntime.markSnackbarHostStateLaidOut(snackHostState)
-                        },
-                    )
+                    val snackbarBottomPadding = with(LocalDensity.current) {
+                        when {
+                            asBundle.floatingBottomBar &&
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                floatingTabBarHeightPx > 0 ->
+                                12.dp + floatingTabBarHeightPx.toDp()
+
+                            // batchChromeActive 时标准栏不组合、Scaffold 底槽为空，按标准栏高补位；
+                            // 栏高含导航条且 Scaffold 已抬过同一段 inset，扣掉避免重复上移
+                            !asBundle.floatingBottomBar && batchChromeActive ->
+                                (standardTabBarHeightPx.toDp() - navigationBarBottomInset())
+                                    .coerceAtLeast(0.dp)
+
+                            else -> 0.dp
+                        }
+                    }
+                    Box(modifier = Modifier.padding(bottom = snackbarBottomPadding)) {
+                        SnackbarHost(
+                            snackHostState,
+                            modifier = Modifier.onGloballyPositioned {
+                                AppRuntime.markSnackbarHostStateLaidOut(snackHostState)
+                            },
+                        )
+                    }
                 },
             ) { contentPadding ->
                 val bottomInnerPadding =
@@ -657,6 +733,13 @@ fun MainScreen() {
                                         bottomInnerPadding = bottomInnerPadding,
                                         onCanNavigateUpChange = { fileTabCanNavigateUp = it },
                                         onNavigateUpActionChange = { fileTabNavigateUp = it },
+                                        onBatchBarMountedChange = { fileBarMounted = it },
+                                        bottomBarFloating = asBundle.floatingBottomBar,
+                                        bottomBarGlassActive = floatingBarGlassActive,
+                                        bottomBarGaussianActive = floatingBarGaussianBlur,
+                            topBarGlassActive = floatingBarGlassActive,
+                                        isCurrentPage = selectedTabIndex ==
+                                            MainBottomTabDestination.Files.ordinal,
                                     )
 
                                     MainBottomTabDestination.Settings -> SettingsScreen(
@@ -673,14 +756,29 @@ fun MainScreen() {
                     // 低版本组合即崩, 故在此拦截, 不依赖设置页的清理
                     if (
                         asBundle.floatingBottomBar &&
+                        !batchChromeActive &&
                         Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
                     ) {
                         FloatingBottomBar(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
+                                .graphicsLayer {
+                                    alpha = floatingTabBarAlpha
+                                    val collapse = 1f - floatingTabBarAlpha
+                                    scaleX = 1f - (1f - AppManagerMotion.GROUP_BAR_EXIT_SCALE) * collapse
+                                    scaleY = scaleX
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                        renderEffect = blurEffect(
+                                            maxBlurDp = AppManagerMotion.GROUP_BAR_EXIT_BLUR_DP,
+                                            progress = collapse,
+                                        )
+                                    }
+                                }
                                 .padding(bottom = 12.dp + contentPadding.calculateBottomPadding())
+                                .onSizeChanged { floatingTabBarHeightPx = it.height }
                                 .consumeBottomBarSwipes()
                                 .clickable(
+                                    enabled = !batchChromeActive,
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null,
                                     onClick = {},
@@ -698,10 +796,12 @@ fun MainScreen() {
                                 FloatingBottomBarItem(
                                     onClick = { navigateToTab(tab) },
                                     modifier = Modifier.defaultMinSize(minWidth = 76.dp),
+                                    selected = currentTab == tab,
+                                    enabled = !batchChromeActive,
                                 ) {
                                     Icon(
                                         imageVector = tab.icon,
-                                        contentDescription = stringResource(tab.labelResId),
+                                        contentDescription = null,
                                         tint = colorScheme.onSurface,
                                     )
                                     Text(

@@ -25,6 +25,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastCoerceIn
@@ -33,8 +35,6 @@ import androidx.compose.ui.util.lerp
 import io.github.miuzarte.scrcpyforandroid.ui.component.liquid.*
 import io.github.miuzarte.scrcpyforandroid.ui.component.miuix.animation.DampedDragAnimation
 import io.github.miuzarte.scrcpyforandroid.ui.component.miuix.animation.InteractiveHighlight
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.blur.*
 import top.yukonga.miuix.kmp.blur.highlight.BloomStroke
@@ -52,8 +52,6 @@ import kotlin.math.*
  * 触摸反馈交给选中椭圆的材质变化与分组项自身的按压着色。
  */
 private val PressScaleAmount = 0.dp
-
-// --- iOS specular highlight (ported from the miuix example's IosLiquidGlassNavigationBar) ---
 
 private val LocalIosTabScale = staticCompositionLocalOf { { 1f } }
 
@@ -77,7 +75,7 @@ private val iosIndicatorSpecular: Highlight = Highlight(
     ),
 )
 
-// Mirrors HighlightStyle.kt's LIGHT_REF — keep in sync.
+// 倾斜光源在面板中的落点比例：横向居中、纵向偏下
 private const val LIGHT_REF_X = 0.5f
 private const val LIGHT_REF_Y = 0.7f
 private const val GRAVITY_DIR_THRESHOLD_SQ = 0.01f
@@ -131,12 +129,16 @@ private fun rememberGravityRotatedHighlight(
 fun RowScope.FloatingBottomBarItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    selected: Boolean = false,
+    enabled: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(
         modifier
             .clip(CircleShape)
+            .semantics { this.selected = selected }
             .clickable(
+                enabled = enabled,
                 interactionSource = null,
                 indication = null,
                 role = Role.Tab,
@@ -164,7 +166,7 @@ fun FloatingBottomBar(
 ) {
     val isInLightTheme = colorScheme.background.luminance() >= 0.5f
     val accentColor = colorScheme.primary
-    // 染色采样层的容器色（与 FloatingGlassBar 的玻璃态同值）
+    // 染色采样层的容器色：玻璃层按该色混合半透明底
     val tintContainerColor = colorScheme.surfaceContainer.copy(0.4f)
 
     val tabsBackdrop = rememberLayerBackdrop()
@@ -191,6 +193,8 @@ fun FloatingBottomBar(
     }
 
     var currentIndex by remember { mutableIntStateOf(selectedIndex) }
+    // onSelected 只由手势回传：外部选中态写回 currentIndex 再回调，会把已经过期的索引变成导航目标
+    val currentOnSelected by rememberUpdatedState(onSelected)
 
     class DampedDragAnimationHolder {
         var instance: DampedDragAnimation? = null
@@ -227,6 +231,7 @@ fun FloatingBottomBar(
                 val targetIndex = targetValue.fastRoundToInt().fastCoerceIn(0, tabsCount - 1)
                 currentIndex = targetIndex
                 animateToValue(targetIndex.toFloat())
+                currentOnSelected(targetIndex)
                 animationScope.launch {
                     offsetAnimation.animateTo(0f, spring(1f, 300f, 0.5f))
                 }
@@ -245,20 +250,12 @@ fun FloatingBottomBar(
         ).also { holder.instance = it }
     }
 
-    // 选中态由外部直接传入（Int 是稳定值）：用 lambda 捕获页面索引时，调用方每次重组都会
-    // 产生新实例，remember(selectedIndex) 随之重置 currentIndex 的状态对象， pill 位移动画
-    // 的 snapshotFlow 观测到的是旧对象 → 左右滑动页面时底部标签不跟着切换
+    // selectedIndex 必须是稳定值：remember 的结果与之绑定，传入每次重组都会重建的对象会
+    // 重置 currentIndex，pill 位移动画与标签索引脱节
     LaunchedEffect(selectedIndex) {
-        if (selectedIndex != currentIndex) currentIndex = selectedIndex
-    }
-    // onSelected 必须走 rememberUpdatedState：这个 LaunchedEffect 的 key 是
-    // dampedDragAnimation（组合期间不变），block 会冻结在首次组合，调用方闭包里捕获的
-    // 页面索引会停留在旧值 → 第二次拖回原页面时 onSelected 被守卫吞掉，只能滑一次
-    val currentOnSelected by rememberUpdatedState(onSelected)
-    LaunchedEffect(dampedDragAnimation) {
-        snapshotFlow { currentIndex }.drop(1).collectLatest { index ->
-            dampedDragAnimation.animateToValue(index.toFloat())
-            currentOnSelected(index)
+        if (selectedIndex != currentIndex) {
+            currentIndex = selectedIndex
+            dampedDragAnimation.animateToValue(selectedIndex.toFloat())
         }
     }
 
@@ -287,7 +284,7 @@ fun FloatingBottomBar(
         modifier = modifier.width(IntrinsicSize.Min),
         contentAlignment = Alignment.CenterStart,
     ) {
-        // 可见层：材质容器抽成 FloatingGlassBar，按压胀放/光泽与原实现一致
+        // 可见层：材质容器由 FloatingGlassBar 承担，按压胀放与光泽都在其内部绘制
         FloatingGlassBar(
             backdrop = backdrop,
             isBlurEnabled = isBlurEnabled,

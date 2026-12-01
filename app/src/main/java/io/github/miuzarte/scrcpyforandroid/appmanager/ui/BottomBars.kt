@@ -488,7 +488,7 @@ private fun StandardBottomSlot(
 
 // ---------------------------------------------------------------- 批量动作项
 
-private data class BatchActionColors(
+internal data class BatchActionColors(
     val iconColor: Color,
     val textColor: Color,
     val pressedIconAlpha: Float,
@@ -505,15 +505,15 @@ private data class BatchActionColors(
  * 标准形态每项横跨近半屏，椭圆会退化成横贯全屏的长条，因此保持通宽矩形、不内缩、
  * 不收缩、瞬时出现。
  */
-private data class PressBackground(
+internal data class PressBackground(
     val shape: Shape,
     val verticalInset: Dp,
     val scaleMin: Float,
     val durationMillis: Int,
 )
 
-private val BatchPressFloating = PressBackground(CircleShape, 4.dp, 0.92f, 200)
-private val BatchPressStandard = PressBackground(RectangleShape, 0.dp, 1f, 0)
+internal val BatchPressFloating = PressBackground(CircleShape, 4.dp, 0.92f, 200)
+internal val BatchPressStandard = PressBackground(RectangleShape, 0.dp, 1f, 0)
 
 /** 按压底色的不透明度。 */
 private const val BATCH_PRESS_BG_ALPHA = 0.12f
@@ -582,7 +582,7 @@ private fun Modifier.pressWithinBounds(
  * 作废本次手势。禁用项不产生按压交互，因此没有任何反馈。
  */
 @Composable
-private fun BarActionItem(
+internal fun BarActionItem(
     icon: Painter,
     label: String,
     enabled: Boolean,
@@ -699,7 +699,7 @@ private fun BarActionItem(
  * 是亮色，据此判定深浅，不额外读设置，于是跟随动态取色与强制深浅色都一致。
  */
 @Composable
-private fun batchActionColors(): BatchActionColors {
+internal fun batchActionColors(): BatchActionColors {
     val onSurface = colorScheme.onSurface
     val pressedAlpha = if (onSurface.luminance() > 0.5f) 0.5f else 0.6f
     return BatchActionColors(
@@ -742,16 +742,16 @@ internal fun batchActionLabel(action: AppAction): Int = when (action) {
         error("unsupported batch action: $action")
 }
 
-private val BATCH_BAR_WIDTH: Dp = 275.6.dp
+internal val BATCH_BAR_WIDTH: Dp = 275.6.dp
 private val BATCH_ICON_SLOT: Dp = 28.3.dp
 private val BATCH_ICON_TEXT_GAP: Dp = 2.2.dp
-private val BATCH_ROW_HEIGHT: Dp = 64.dp
+internal val BATCH_ROW_HEIGHT: Dp = 64.dp
 
 /** 悬浮胶囊自身的外扩留白（压印胀放的空间），槽位两侧各留一份。 */
-private val FLOATING_BAR_GUTTER: Dp = 8.dp
+internal val FLOATING_BAR_GUTTER: Dp = 8.dp
 
 /** 悬浮形态距屏幕底 = 系统手势区高度 + 4dp。 */
-private val FLOATING_BAR_EDGE_DP: Dp = 4.dp
+internal val FLOATING_BAR_EDGE_DP: Dp = 4.dp
 
 /**
  * 系统导航条占用的底部高度。标准形态的整宽栏把这段也铺成自己的底色，列表内容与批量栏
@@ -841,7 +841,7 @@ private fun rememberFloatingBottomTransition(animationsDisabled: Boolean): Float
 }
 
 /** 批量进出时给胶囊加的 RenderEffect 模糊（px）；模糊量随进度增长。 */
-private fun androidx.compose.ui.graphics.GraphicsLayerScope.blurEffect(
+internal fun androidx.compose.ui.graphics.GraphicsLayerScope.blurEffect(
     maxBlurDp: Float,
     progress: Float,
 ): BlurEffect? {

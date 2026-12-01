@@ -36,11 +36,12 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme.textStyles
 private val TRANSFER_VALUE_MIN_WIDTH = 96.dp
 
 /**
- * 安装 / 提取进度弹窗。
+ * 传输进度弹窗。
  *
- * - 模态盖住应用管理页：弹窗期间页面不可操作（`OverlayDialog` 遮罩 + 根 Scaffold 宿主）；
+ * - 模态：弹窗期间宿主页面不可操作（`OverlayDialog` 遮罩 + 根 Scaffold 宿主）；
  * - 用户按返回 / 点空白 / 点「取消」都不直接关，先问一次「中断？」，确认才中断进程；
- * - `exporting` 只影响标题文案（正在安装 / 正在提取）。
+ * - 传入 [title]、[abortTitle]、[abortSummary] 覆盖默认文案；未传 [title] 时按 [exporting]
+ *   与当前阶段生成标题。
  */
 
 @Composable
@@ -48,6 +49,9 @@ fun TransferProgressDialog(
     progress: TransferProgress,
     exporting: Boolean,
     onAbortConfirm: () -> Unit,
+    title: String? = null,
+    abortTitle: String? = null,
+    abortSummary: String? = null,
 ) {
     if (!progress.active) return
     var abortConfirmVisible by remember { mutableStateOf(false) }
@@ -69,7 +73,7 @@ fun TransferProgressDialog(
         ) {
             // 标题说「现在在哪个阶段」，说明说「在处理哪个应用」
             DialogHeading(
-                title = stringResource(
+                title = title ?: stringResource(
                     when {
                         exporting -> if (p.phase == TransferPhase.PREPARE) {
                             R.string.app_manager_transfer_preparing
@@ -145,7 +149,7 @@ fun TransferProgressDialog(
     }
 
     if (abortConfirmVisible) {
-        val abortTitle = stringResource(
+        val resolvedAbortTitle = abortTitle ?: stringResource(
             if (exporting) {
                 R.string.app_manager_transfer_abort_title_export
             } else {
@@ -160,8 +164,9 @@ fun TransferProgressDialog(
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 DialogHeading(
-                    title = abortTitle,
-                    summary = stringResource(R.string.app_manager_transfer_abort_summary),
+                    title = resolvedAbortTitle,
+                    summary = abortSummary
+                        ?: stringResource(R.string.app_manager_transfer_abort_summary),
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
