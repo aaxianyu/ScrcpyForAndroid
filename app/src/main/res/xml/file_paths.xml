@@ -7,4 +7,8 @@
     <cache-path
         name="install"
         path="appmanager-local-install/" />
+    <!-- 文件预览：拉下来的预览件交给系统「打开方式」；路径须与 FilePreview.PREVIEW_DIR 一致 -->
+    <cache-path
+        name="filemanager-preview"
+        path="filemanager-preview/" />
 </paths>
