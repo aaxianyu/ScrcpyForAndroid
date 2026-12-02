@@ -26,7 +26,7 @@ internal data class ConflictDecision(
  * 保证执行协程不会因为界面消失而卡住。
  *
  * [replaceDeletesTarget] 表示替换会删除目标内容（目标是与源不同的目录）：替换会永久删除
- * 目录内全部内容，弹窗需要把这一点明确展示给用户，且不能沿用「应用至全部」。
+ * 目录内全部内容，该情形不能沿用「应用至全部」。
  */
 internal data class PendingConflict(
     val name: String,

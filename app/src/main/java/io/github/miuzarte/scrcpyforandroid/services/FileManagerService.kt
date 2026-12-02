@@ -538,13 +538,14 @@ object FileManagerService {
         ?.toIntOrNull()
         ?: -1
 
+    /** 单文件直写 Download/Scrcpy：成功返回落盘文件，失败或被中断返回 null。 */
     suspend fun downloadFileToPublicDownloads(
         remotePath: String,
         fileName: String,
         totalBytes: Long = 0L,
         onProgress: (doneBytes: Long, totalBytes: Long, label: String) -> Unit = { _, _, _ -> },
         isCancelled: () -> Boolean = { false },
-    ): Boolean = withContext(Dispatchers.IO) {
+    ): File? = withContext(Dispatchers.IO) {
         var targetFile: File? = null
         val reporter = ProgressThrottle(totalBytes, onProgress)
         var doneBytes = 0L
@@ -564,7 +565,7 @@ object FileManagerService {
             reporter.report(doneBytes, fileName, force = true)
         }.isSuccess
         if (!succeeded) targetFile?.delete()
-        succeeded
+        targetFile.takeIf { succeeded }
     }
 
     suspend fun downloadDirectoryToPublicDownloads(
@@ -620,7 +621,7 @@ object FileManagerService {
         totalBytes: Long = 0L,
         onProgress: (doneBytes: Long, totalBytes: Long, label: String) -> Unit = { _, _, _ -> },
         isCancelled: () -> Boolean = { false },
-    ): Boolean = withContext(Dispatchers.IO) {
+    ): Uri? = withContext(Dispatchers.IO) {
         var target: Uri? = null
         val reporter = ProgressThrottle(totalBytes, onProgress)
         var doneBytes = 0L
@@ -654,7 +655,7 @@ object FileManagerService {
                 target?.let { DocumentsContract.deleteDocument(context.contentResolver, it) }
             }
         }
-        succeeded
+        target.takeIf { succeeded }
     }
 
     suspend fun downloadDirectoryToTree(

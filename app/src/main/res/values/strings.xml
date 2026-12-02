@@ -619,6 +619,9 @@
     <string name="fm_snack_transfer_failed">Operation failed: %1$s</string>
     <string name="fm_snack_moved_single">Moved %1$s to %2$s</string>
     <string name="fm_snack_copied_single">Copied %1$s to %2$s</string>
+    <string name="fm_snack_replaced_single">Replaced %1$s</string>
+    <string name="fm_snack_copied_renamed_single">Copied and renamed to %1$s</string>
+    <string name="fm_snack_moved_renamed_single">Moved and renamed to %1$s</string>
     <string name="fm_snack_deleted_single">Deleted %1$s</string>
     <string name="fm_snack_exported_single">Exported to Download/Scrcpy</string>
     <string name="fm_delete_title">Delete</string>

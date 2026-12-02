@@ -59,6 +59,7 @@ import io.github.miuzarte.scrcpyforandroid.pages.filemanager.FileBatchAction
 import io.github.miuzarte.scrcpyforandroid.pages.filemanager.FileConflictDialog
 import io.github.miuzarte.scrcpyforandroid.pages.filemanager.FileDestinationPickerSheet
 import io.github.miuzarte.scrcpyforandroid.pages.filemanager.FilePreview
+import io.github.miuzarte.scrcpyforandroid.pages.filemanager.rememberExportedFileNotice
 import io.github.miuzarte.scrcpyforandroid.pages.filemanager.FileSelectionBottomBar
 import io.github.miuzarte.scrcpyforandroid.pages.filemanager.RenameEntryDialog
 import io.github.miuzarte.scrcpyforandroid.pages.filemanager.FileTransferDialog
@@ -169,6 +170,14 @@ fun FileManagerScreen(
         FilePreview.markLaunched(launch.file)
         previewLauncher.launch(launch.intent)
         viewModel.consumePendingPreview()
+    }
+    val exportedFileTarget by viewModel.exportedFileTarget.collectAsState()
+    val notifyExportedFile = rememberExportedFileNotice()
+    // 单文件导出落下后要能一键安装或打开：提示条由这里发，动作按钮才拿得到产物
+    LaunchedEffect(exportedFileTarget) {
+        val exported = exportedFileTarget ?: return@LaunchedEffect
+        viewModel.consumeExportedFileTarget()
+        notifyExportedFile(exported)
     }
 
     var showPathDialog by rememberSaveable { mutableStateOf(false) }

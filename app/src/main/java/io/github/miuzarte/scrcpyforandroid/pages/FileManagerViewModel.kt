@@ -3,6 +3,7 @@ package io.github.miuzarte.scrcpyforandroid.pages
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.miuzarte.scrcpyforandroid.R
@@ -21,6 +22,7 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.atomic.AtomicBoolean
@@ -47,6 +49,21 @@ internal sealed interface PendingTreeDownload {
         val zipName: String,
     ): PendingTreeDownload
 }
+
+/** 导出到用户所选目录的结果；单文件成功时带回新建文档，供上层给出「安装/打开」。 */
+internal data class TreeSaveResult(val saved: Boolean, val uri: Uri? = null)
+
+/**
+ * 单文件导出成功后的产物：按扩展名决定交给安装器还是系统打开方式。
+ *
+ * [file] 是直写 Download/Scrcpy 的落盘文件，[uri] 是用户自选目录里新建的文档，两者只会有其一。
+ */
+internal data class ExportedFileTarget(
+    val fileName: String,
+    @StringRes val messageRes: Int,
+    val file: File? = null,
+    val uri: Uri? = null,
+)
 
 internal class FileManagerViewModel: ViewModel() {
 
@@ -198,6 +215,10 @@ internal class FileManagerViewModel: ViewModel() {
 
     private val _pendingTreeDownload = MutableStateFlow<PendingTreeDownload?>(null)
     val pendingTreeDownload: StateFlow<PendingTreeDownload?> = _pendingTreeDownload.asStateFlow()
+
+    /** 单文件导出的产物：被取走后清空，状态恢复时不重放一次提示。 */
+    private val _exportedFileTarget = MutableStateFlow<ExportedFileTarget?>(null)
+    val exportedFileTarget: StateFlow<ExportedFileTarget?> = _exportedFileTarget.asStateFlow()
 
     /** 多选态：长按条目进入，批量动作结束、切换目录或换设备时退出。 */
     private val _selectionMode = MutableStateFlow(false)
@@ -694,6 +715,9 @@ internal class FileManagerViewModel: ViewModel() {
             val movedSources = HashSet<String>()
             // 单项操作要用落地后的名字报结果（冲突选择重命名时名字会变）
             var landedName = entries.first().name
+            // 冲突里按替换、重命名处理掉的项数：单项提示据此说明实际动作
+            var replacedCount = 0
+            var renamedCount = 0
             _transferProgress.value = FileTransferProgress(active = true, count = entries.size)
             try {
                 for ((index, entry) in entries.withIndex()) {
@@ -776,6 +800,8 @@ internal class FileManagerViewModel: ViewModel() {
                             }
                         }
                         landedName = targetName
+                        if (replaced) replacedCount++
+                        if (!replaced && targetName != entry.name) renamedCount++
                         // 复制保留源条目，源名字仍在目标目录里，不能从已知名字里划掉
                         if (kind == FileOpKind.MOVE) existing.remove(entry.name)
                         existing.add(targetName)
@@ -816,12 +842,25 @@ internal class FileManagerViewModel: ViewModel() {
             }
             refreshListAfterOperation()
             if (entries.size == 1 && succeeded == 1 && skipped == 0 && failed == 0) {
-                AppRuntime.snackbar(
-                    if (kind == FileOpKind.MOVE) R.string.fm_snack_moved_single
-                    else R.string.fm_snack_copied_single,
-                    landedName,
-                    targetDir,
-                )
+                when {
+                    replacedCount > 0 -> AppRuntime.snackbar(
+                        R.string.fm_snack_replaced_single,
+                        landedName,
+                    )
+
+                    renamedCount > 0 -> AppRuntime.snackbar(
+                        if (kind == FileOpKind.MOVE) R.string.fm_snack_moved_renamed_single
+                        else R.string.fm_snack_copied_renamed_single,
+                        landedName,
+                    )
+
+                    else -> AppRuntime.snackbar(
+                        if (kind == FileOpKind.MOVE) R.string.fm_snack_moved_single
+                        else R.string.fm_snack_copied_single,
+                        landedName,
+                        targetDir,
+                    )
+                }
             } else {
                 val failureReason = firstError
                 if (failed > 0 && failureReason != null) {
@@ -1179,7 +1218,7 @@ internal class FileManagerViewModel: ViewModel() {
                             _pendingTreeDownload.value = PendingTreeDownload.Directory(snapshot)
                     }
                 } else {
-                    val directSaved = FileManagerService.downloadFileToPublicDownloads(
+                    val savedFile = FileManagerService.downloadFileToPublicDownloads(
                         remotePath = entry.fullPath,
                         fileName = entry.name,
                         totalBytes = entry.sizeBytes ?: 0L,
@@ -1188,7 +1227,12 @@ internal class FileManagerViewModel: ViewModel() {
                     )
                     if (ioCancelled || ioToken != ioRequest) return@launch
                     when {
-                        directSaved -> AppRuntime.snackbar(R.string.fm_snack_downloaded)
+                        savedFile != null -> _exportedFileTarget.value = ExportedFileTarget(
+                            fileName = entry.name,
+                            messageRes = R.string.fm_snack_downloaded,
+                            file = savedFile,
+                        )
+
                         generation == deviceGeneration && ioToken == ioRequest ->
                             _pendingTreeDownload.value =
                                 PendingTreeDownload.File(entry.fullPath, entry.name)
@@ -1302,12 +1346,12 @@ internal class FileManagerViewModel: ViewModel() {
         AppRuntime.snackbar(R.string.app_manager_transfer_aborted)
     }
 
-    /** 返回目标是否写成功；中断与失败都返回 false，半成品由服务层删除。 */
+    /** 返回写目标的结果；中断与失败都按未写入返回，半成品由服务层删除。 */
     suspend fun startDownloadToTree(
         context: Context,
         treeUri: Uri,
         request: PendingTreeDownload,
-    ): Boolean {
+    ): TreeSaveResult {
         val label = when (request) {
             is PendingTreeDownload.File -> request.fileName
             is PendingTreeDownload.Directory -> request.snapshot.remoteRootPath.substringAfterLast('/')
@@ -1323,23 +1367,27 @@ internal class FileManagerViewModel: ViewModel() {
                     fileName = request.fileName,
                     onProgress = ioProgressReporter(exporting = true, token = ioToken),
                     isCancelled = { ioCancelled },
+                ).let { created -> TreeSaveResult(saved = created != null, uri = created) }
+
+                is PendingTreeDownload.Directory -> TreeSaveResult(
+                    saved = FileManagerService.downloadDirectoryToTree(
+                        context = context,
+                        treeUri = treeUri,
+                        snapshot = request.snapshot,
+                        onProgress = ioProgressReporter(exporting = true, token = ioToken),
+                        isCancelled = { ioCancelled },
+                    ),
                 )
 
-                is PendingTreeDownload.Directory -> FileManagerService.downloadDirectoryToTree(
-                    context = context,
-                    treeUri = treeUri,
-                    snapshot = request.snapshot,
-                    onProgress = ioProgressReporter(exporting = true, token = ioToken),
-                    isCancelled = { ioCancelled },
-                )
-
-                is PendingTreeDownload.Zip -> FileManagerService.exportZipToTree(
-                    context = context,
-                    treeUri = treeUri,
-                    entries = request.entries,
-                    zipName = request.zipName,
-                    onProgress = ioProgressReporter(exporting = true, token = ioToken),
-                    isCancelled = { ioCancelled },
+                is PendingTreeDownload.Zip -> TreeSaveResult(
+                    saved = FileManagerService.exportZipToTree(
+                        context = context,
+                        treeUri = treeUri,
+                        entries = request.entries,
+                        zipName = request.zipName,
+                        onProgress = ioProgressReporter(exporting = true, token = ioToken),
+                        isCancelled = { ioCancelled },
+                    ),
                 )
             }
         } finally {
@@ -1349,6 +1397,10 @@ internal class FileManagerViewModel: ViewModel() {
 
     fun consumePendingTreeDownload() {
         _pendingTreeDownload.value = null
+    }
+
+    fun consumeExportedFileTarget() {
+        _exportedFileTarget.value = null
     }
 
     fun saveScrollPosition(path: String, index: Int, offset: Int) {
@@ -1408,16 +1460,30 @@ internal class FileManagerViewModel: ViewModel() {
                 } else {
                     val ioToken = startIoProgress(exporting = true, label = entry.name)
                     try {
-                        FileManagerService.downloadFileToPublicDownloads(
+                        val savedFile = FileManagerService.downloadFileToPublicDownloads(
                             remotePath = entry.fullPath,
                             fileName = entry.name,
                             totalBytes = entry.sizeBytes ?: 0L,
                             onProgress = ioProgressReporter(exporting = true, token = ioToken),
                             isCancelled = { ioCancelled },
-                        ).also { saved ->
-                            if (!saved && !ioCancelled && generation == deviceGeneration)
+                        )
+                        when {
+                            savedFile != null -> {
+                                _exportedFileTarget.value = ExportedFileTarget(
+                                    fileName = entry.name,
+                                    messageRes = R.string.fm_snack_exported_single,
+                                    file = savedFile,
+                                )
+                                true
+                            }
+
+                            !ioCancelled && generation == deviceGeneration -> {
                                 _pendingTreeDownload.value =
                                     PendingTreeDownload.File(entry.fullPath, entry.name)
+                                false
+                            }
+
+                            else -> false
                         }
                     } finally {
                         finishIoProgress(ioToken)
@@ -1431,11 +1497,12 @@ internal class FileManagerViewModel: ViewModel() {
             if (ioCancelled) return@launch
             if (_pendingTreeDownload.value != null) {
                 AppRuntime.snackbar(R.string.fm_snack_cannot_save)
-            } else {
-                if (directSaved) {
+            } else if (directSaved) {
+                // 单文件成功已交给 ExportedFileTarget，这里只报目录与多选压缩包
+                if (entries.size > 1) AppRuntime.snackbar(R.string.fm_snack_export_complete)
+                if (entries.size == 1 && entries.first().isDirectory)
                     AppRuntime.snackbar(R.string.fm_snack_exported_single)
-                    exitSelection()
-                }
+                exitSelection()
             }
         }
     }
@@ -1523,14 +1590,25 @@ internal class FileManagerViewModel: ViewModel() {
             withContext(Dispatchers.Main) {
                 val zip = request is PendingTreeDownload.Zip
                 result
-                    .onSuccess { saved ->
+                    .onSuccess { outcome ->
                         when {
-                            saved && zip -> {
+                            outcome.saved && zip -> {
                                 AppRuntime.snackbar(R.string.fm_snack_export_complete)
                                 exitSelection()
                             }
 
-                            saved -> AppRuntime.snackbar(R.string.fm_snack_download_complete)
+                            // 单文件交给 ExportedFileTarget 配「安装/打开」；目录与压缩包只报完成
+                            outcome.saved && request is PendingTreeDownload.File &&
+                                    outcome.uri != null -> _exportedFileTarget.value =
+                                ExportedFileTarget(
+                                    fileName = request.fileName,
+                                    messageRes = R.string.fm_snack_download_complete,
+                                    uri = outcome.uri,
+                                )
+
+                            outcome.saved ->
+                                AppRuntime.snackbar(R.string.fm_snack_download_complete)
+
                             ioCancelled ->
                                 AppRuntime.snackbar(R.string.app_manager_transfer_aborted)
 

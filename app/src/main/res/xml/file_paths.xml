@@ -11,4 +11,8 @@
     <cache-path
         name="filemanager-preview"
         path="filemanager-preview/" />
+    <!-- 单文件导出产物：需交给其他应用安装或打开；路径须与 PublicDirs.transferDirectory() 一致 -->
+    <external-path
+        name="filemanager-export"
+        path="Download/Scrcpy/" />
 </paths>

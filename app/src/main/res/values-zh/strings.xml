@@ -618,6 +618,9 @@
     <string name="fm_snack_transfer_failed">操作失败：%1$s</string>
     <string name="fm_snack_moved_single">已成功移动 %1$s 到 %2$s 目录</string>
     <string name="fm_snack_copied_single">已成功复制 %1$s 到 %2$s 目录</string>
+    <string name="fm_snack_replaced_single">已替换 %1$s</string>
+    <string name="fm_snack_copied_renamed_single">已复制并重命名为 %1$s</string>
+    <string name="fm_snack_moved_renamed_single">已移动并重命名为 %1$s</string>
     <string name="fm_snack_deleted_single">已删除 %1$s</string>
     <string name="fm_snack_exported_single">已导出到 Download/Scrcpy</string>
     <string name="fm_delete_title">删除</string>
