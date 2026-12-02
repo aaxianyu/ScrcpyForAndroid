@@ -38,10 +38,9 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
 
 /**
  * 目标目录已有同名条目时的处理选择：重命名、替换、跳过，三行各占整宽，
- * 「应用至全部」勾选后本次剩余文件冲突不再追问；目录目标的替换始终逐个确认。
+ * 「应用至全部」勾选后本次剩余文件冲突不再追问；替换会删除目录内容的冲突始终逐个确认。
  *
  * 关掉弹窗（返回键 / 点空白）按跳过处理，且不沿用至全部：误关掉时最保守的行为是不动目标目录。
- * 冲突对象就是源本身时「替换」置灰，见 [PendingConflict.replaceAllowed]。
  */
 @Composable
 internal fun FileConflictDialog(
@@ -63,12 +62,12 @@ internal fun FileConflictDialog(
             DialogHeading(
                 title = stringResource(R.string.fm_conflict_title),
                 summary = stringResource(
-                    if (conflict.targetIsDirectory) R.string.fm_conflict_summary_directory
+                    if (conflict.replaceDeletesTarget) R.string.fm_conflict_summary_directory
                     else R.string.fm_conflict_summary,
                     conflict.name,
                 ),
             )
-            if (!conflict.targetIsDirectory) {
+            if (!conflict.replaceDeletesTarget) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -98,7 +97,6 @@ internal fun FileConflictDialog(
                     haptic.confirm()
                     onResolve(ConflictAction.REPLACE, applyToAll)
                 },
-                enabled = conflict.replaceAllowed,
                 modifier = Modifier.fillMaxWidth(),
             )
             TextButton(

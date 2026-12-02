@@ -25,16 +25,12 @@ internal data class ConflictDecision(
  * 等待用户回答的一次冲突。[deferred] 只有一次回答机会，弹窗关掉时按跳过完成，
  * 保证执行协程不会因为界面消失而卡住。
  *
- * [targetIsDirectory] 表示冲突目标当前是目录：替换会永久删除目录内全部内容，
- * 弹窗需要把这一点明确展示给用户。
- *
- * [replaceAllowed] 为 false 时不能替换：冲突对象就是源本身（复制到条目所在目录），
- * 替换没有意义，且备份改名会让源路径暂时消失。
+ * [replaceDeletesTarget] 表示替换会删除目标内容（目标是与源不同的目录）：替换会永久删除
+ * 目录内全部内容，弹窗需要把这一点明确展示给用户，且不能沿用「应用至全部」。
  */
 internal data class PendingConflict(
     val name: String,
-    val targetIsDirectory: Boolean,
-    val replaceAllowed: Boolean = true,
+    val replaceDeletesTarget: Boolean,
     val deferred: CompletableDeferred<ConflictDecision>,
 )
 

@@ -150,7 +150,10 @@ object FileManagerService {
     private val sizeFormatter = DecimalFormat("0.00")
 
     suspend fun listDirectory(path: String): List<RemoteFileEntry> = withContext(Dispatchers.IO) {
-        val command = "ls -ail ${quoteShellArg(pathForListCommand(path))}"
+        // adb 的 shell 服务会给命令分配 pty，toybox ls 在 tty 上把名字里的空格转义成反斜杠加空格，
+        // 解析出的路径在设备上并不存在。"-N" 关闭 tty 转义；不支持该选项的环境退回不带 -N 的写法。
+        val target = quoteShellArg(pathForListCommand(path))
+        val command = "ls -ail -N $target 2>/dev/null || ls -ail $target"
         val output = NativeAdbService.shell(withExitMarker(command), FILE_OP_TIMEOUT_MS)
         // 不可读的目录与空目录在输出上都是「没有条目」，只能靠退出码区分：
         // 静默返回空列表会让无权限目录看起来是空目录。
@@ -334,8 +337,10 @@ object FileManagerService {
 
     /** 目录里的全部名字（含隐藏项），移动/复制前用它判断重名。 */
     suspend fun listNames(directoryPath: String): Set<String> = withContext(Dispatchers.IO) {
+        // 名字按 ls 原样取回，否则含空格的名字在 pty 上会带转义反斜杠，与设备上的实际名字对不上
+        val target = quoteShellArg(directoryPath)
         val output = NativeAdbService.shell(
-            withExitMarker("ls -A1 ${quoteShellArg(directoryPath)}"),
+            withExitMarker("ls -A1 -N $target 2>/dev/null || ls -A1 $target"),
             timeoutMs = FILE_OP_TIMEOUT_MS,
         )
         if (parseExitCode(output) != 0) {

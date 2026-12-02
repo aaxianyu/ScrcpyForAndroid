@@ -709,10 +709,9 @@ internal class FileManagerViewModel: ViewModel() {
                         var targetName = entry.name
                         var replaced = false
                         if (targetName in existing) {
-                            // 复制到条目自己所在的目录时，冲突对象就是源本身：替换没有意义，
-                            // 且备份改名会让源路径暂时消失，所以不能替换，「全部替换」也不能套到它头上
                             val conflictTarget = joinRemotePath(targetDir, targetName)
-                            // 目标目录可能是源目录的符号链接别名，字面路径看不出同一目录
+                            // 冲突目标与源是同一条目（复制或移动到条目所在目录）：
+                            // 目标目录也可能是源目录的符号链接别名，字面路径看不出同一目录
                             val samePath =
                                 canonicalStoragePath(conflictTarget) == canonicalStoragePath(sourcePath) ||
                                     (targetName == entry.name && realTarget == realSourceDirectory)
@@ -720,30 +719,29 @@ internal class FileManagerViewModel: ViewModel() {
                             val targetIsDirectory = runCatching {
                                 isDirectoryStat(FileManagerService.stat(conflictTarget))
                             }.getOrDefault(false)
+                            // 同一条目替换时设备端不写入，按目录提示「内容会被删除」与结果不符
+                            val replaceDeletesTarget = targetIsDirectory && !samePath
                             val applied = appliedConflictAction
                             val action = when {
-                                samePath && (applied == null || applied == ConflictAction.REPLACE) ->
-                                    requestConflictDecision(
-                                        entry = entry,
-                                        targetIsDirectory = targetIsDirectory,
-                                        replaceAllowed = false,
-                                    ).action
-
                                 // 「全部替换」不能跳过目录目标的单独确认：目录内容会被永久删除
-                                applied == ConflictAction.REPLACE && targetIsDirectory ->
+                                applied == ConflictAction.REPLACE && replaceDeletesTarget ->
                                     requestConflictDecision(
                                         entry = entry,
-                                        targetIsDirectory = true,
+                                        replaceDeletesTarget = true,
                                     ).action
 
                                 else -> applied ?: requestConflictDecision(
                                     entry = entry,
-                                    targetIsDirectory = targetIsDirectory,
+                                    replaceDeletesTarget = replaceDeletesTarget,
                                 ).action
                             }
                             when (action) {
                                 ConflictAction.SKIP -> return@runCatching false
-                                ConflictAction.REPLACE -> {
+                                ConflictAction.REPLACE -> if (samePath) {
+                                    // 目标与源是同一条目，替换后内容与现状一致；
+                                    // 备份改名还会让源路径暂时消失，设备端不再写入
+                                    replaced = true
+                                } else {
                                     // 先把目标改名而不是直接删除：替换失败时还能恢复原目标
                                     val backupName = uniqueName(
                                         existing,
@@ -844,13 +842,11 @@ internal class FileManagerViewModel: ViewModel() {
 
     private suspend fun requestConflictDecision(
         entry: RemoteFileEntry,
-        targetIsDirectory: Boolean,
-        replaceAllowed: Boolean = true,
+        replaceDeletesTarget: Boolean,
     ): ConflictDecision {
         val pending = PendingConflict(
             name = entry.name,
-            targetIsDirectory = targetIsDirectory,
-            replaceAllowed = replaceAllowed,
+            replaceDeletesTarget = replaceDeletesTarget,
             deferred = CompletableDeferred(),
         )
         _pendingConflict.value = pending
