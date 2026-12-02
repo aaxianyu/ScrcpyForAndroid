@@ -91,7 +91,6 @@ import androidx.compose.ui.unit.dp
 import io.github.miuzarte.scrcpyforandroid.R
 import io.github.miuzarte.scrcpyforandroid.appmanager.data.DeviceAppRepository
 import io.github.miuzarte.scrcpyforandroid.appmanager.ui.AppManagerMotion
-import io.github.miuzarte.scrcpyforandroid.appmanager.data.LocalApkInstall
 import io.github.miuzarte.scrcpyforandroid.appmanager.data.LocalAppRepository
 import io.github.miuzarte.scrcpyforandroid.appmanager.domain.AppAction
 import io.github.miuzarte.scrcpyforandroid.appmanager.domain.AppOrdering
@@ -101,6 +100,7 @@ import io.github.miuzarte.scrcpyforandroid.appmanager.domain.LocalApp
 import io.github.miuzarte.scrcpyforandroid.appmanager.data.currentDeviceKey
 import io.github.miuzarte.scrcpyforandroid.appmanager.data.exportFileName
 import io.github.miuzarte.scrcpyforandroid.appmanager.ui.openExportTarget
+import io.github.miuzarte.scrcpyforandroid.appmanager.ui.rememberApkInstallController
 import io.github.miuzarte.scrcpyforandroid.appmanager.ui.AppManagerRefreshIconSize
 import io.github.miuzarte.scrcpyforandroid.appmanager.ui.appManagerErrorText
 import io.github.miuzarte.scrcpyforandroid.appmanager.ui.installFailureReason
@@ -383,12 +383,6 @@ internal fun AppCompareScreen() {
     var safSingle by remember { mutableStateOf<DeviceApp?>(null) }
     var safSingleKind by remember { mutableStateOf<DeviceAppRepository.ExportKind?>(null) }
     var safZipApps by remember { mutableStateOf<List<DeviceApp>>(emptyList()) }
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    // 导出产物点「安装」的续装状态：缺「安装未知应用」权限时先拉系统设置，回页后续装一次
-    var installInFlight by remember { mutableStateOf(false) }
-    var pendingInstallUri by remember { mutableStateOf<Uri?>(null) }
-    var pendingInstallContent by remember { mutableStateOf<Uri?>(null) }
     // 导出产物落在本机后，用户可能已经装上或打开了它；离开过 app 再回来就重读两侧列表
     var exportedRecently by remember { mutableStateOf(false) }
     var leftAfterExport by remember { mutableStateOf(false) }
@@ -398,93 +392,14 @@ internal fun AppCompareScreen() {
     // 浮层式安装器不会让页面离开、也不一定抢焦点，只能靠系统包变更广播知道「装完了」
     var packageEvents by remember { mutableStateOf(0) }
 
-    fun clearPendingInstall() {
-        pendingInstallUri = null
-        pendingInstallContent = null
-    }
-
-    fun reportInstallFailure(messageRes: Int) {
-        AppRuntime.snackbar(AppRuntime.stringResource(messageRes))
-    }
-
-    /** 暂存件已经在缓存里：只拉起安装器，不再复制一遍整包。 */
-    suspend fun launchStagedInstall(content: Uri) {
-        when (val outcome = LocalApkInstall.launch(context, content)) {
-            LocalApkInstall.Outcome.Started -> clearPendingInstall()
-
-            LocalApkInstall.Outcome.NeedsPermission -> {
-                clearPendingInstall()
-                reportInstallFailure(R.string.app_manager_export_install_denied)
-            }
-
-            is LocalApkInstall.Outcome.Deferred -> Unit
-
-            is LocalApkInstall.Outcome.Failed -> {
-                clearPendingInstall()
-                reportInstallFailure(R.string.app_manager_export_install_failed)
-            }
-        }
-    }
-
-    fun installExportedApk(uri: Uri, reopenSettings: Boolean = true) {
-        if (installInFlight) {
-            AppRuntime.snackbar(AppRuntime.stringResource(R.string.app_manager_export_install_preparing))
-            return
-        }
-        installInFlight = true
-        scope.launch {
-            var resumeRetry = false
-            try {
-                val outcome = LocalApkInstall.install(
-                    context = context,
-                    source = uri,
-                    isForeground = {
-                        lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
-                    },
-                )
-                when (outcome) {
-                    LocalApkInstall.Outcome.Started -> clearPendingInstall()
-
-                    is LocalApkInstall.Outcome.Deferred -> {
-                        // 复制结束时页面已经退到后台：系统会丢弃这次启动，留给回页时拉起
-                        pendingInstallUri = uri
-                        pendingInstallContent = outcome.contentUri
-                        resumeRetry = lifecycleOwner.lifecycle.currentState
-                            .isAtLeast(Lifecycle.State.RESUMED)
-                    }
-
-                    LocalApkInstall.Outcome.NeedsPermission -> {
-                        // 从设置页回来仍没授权：丢掉这次请求，别再把它顶回设置页
-                        if (!reopenSettings) {
-                            clearPendingInstall()
-                            reportInstallFailure(R.string.app_manager_export_install_denied)
-                            return@launch
-                        }
-                        pendingInstallUri = uri
-                        pendingInstallContent = null
-                        val opened = runCatching {
-                            context.startActivity(LocalApkInstall.permissionSettingsIntent(context))
-                        }.isSuccess
-                        if (!opened) {
-                            clearPendingInstall()
-                            reportInstallFailure(R.string.app_manager_export_install_failed)
-                        }
-                    }
-
-                    is LocalApkInstall.Outcome.Failed -> {
-                        clearPendingInstall()
-                        reportInstallFailure(R.string.app_manager_export_install_failed)
-                    }
-                }
-            } finally {
-                installInFlight = false
-            }
-            // 复制还没结束用户就回来了：ON_RESUME 会被单飞标记挡住，这里补一次拉起
-            if (resumeRetry) {
-                pendingInstallContent?.let { launchStagedInstall(it) }
-            }
-        }
-    }
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    // 导出产物点「安装」：缺「安装未知应用」权限时先拉系统设置，回页后续装一次。
+    // 续装请求只在本进程内有效，进程重建后不替用户续一个陈旧请求，重新导出即可。
+    val apkInstall = rememberApkInstallController(
+        notify = { messageRes, _ -> AppRuntime.snackbar(AppRuntime.stringResource(messageRes)) },
+        logTag = "AppCompareScreen",
+    )
 
     /** 导出成功的提示：单个安装包给「安装」，`.apks` 与 ZIP 给「打开」交给系统挑应用。 */
     fun notifyExportDone(
@@ -502,7 +417,7 @@ internal fun AppCompareScreen() {
                 message = message,
                 actionLabel = AppRuntime.stringResource(R.string.app_manager_snackbar_install),
                 onResult = { result ->
-                    if (result == SnackbarResult.ActionPerformed) installExportedApk(uri)
+                    if (result == SnackbarResult.ActionPerformed) apkInstall.install(uri)
                 },
             )
             return
@@ -613,8 +528,8 @@ internal fun AppCompareScreen() {
         }
     }
 
-    // 从「安装未知应用」设置页回来：有暂存件就拉起安装器，只有源 uri 才重新复制。
-    // 观察者只登记一次：拿 pending 状态当 key 会在回页重组时重新登记，正好错过这一次 ON_RESUME
+    // 回页时按离开时长决定是否重读两侧列表：断线或装完都不该等用户去下拉。
+    // 观察者只登记一次：拿状态当 key 会在回页重组时重新登记，正好错过这一次 ON_RESUME
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -628,14 +543,6 @@ internal fun AppCompareScreen() {
                     }
                     // 回页时本机列表还读不出来：权限可能刚在别处给过，补读几轮把列表取回来
                     if (localUnavailable) retryLocalPermission()
-                    if (installInFlight) return@LifecycleEventObserver
-                    val content = pendingInstallContent
-                    val source = pendingInstallUri
-                    if (content != null) {
-                        scope.launch { launchStagedInstall(content) }
-                    } else if (source != null) {
-                        installExportedApk(source, reopenSettings = false)
-                    }
                 }
 
                 else -> Unit

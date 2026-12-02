@@ -65,8 +65,8 @@ import io.github.miuzarte.scrcpyforandroid.appmanager.data.AppManagerError
 import io.github.miuzarte.scrcpyforandroid.appmanager.data.DeviceAppRepository
 import io.github.miuzarte.scrcpyforandroid.appmanager.ui.exportViewIntent
 import io.github.miuzarte.scrcpyforandroid.appmanager.ui.openExportTarget
+import io.github.miuzarte.scrcpyforandroid.appmanager.ui.rememberApkInstallController
 import io.github.miuzarte.scrcpyforandroid.appmanager.ui.localReadPermissionSettingsIntent
-import io.github.miuzarte.scrcpyforandroid.appmanager.data.LocalApkInstall
 import io.github.miuzarte.scrcpyforandroid.appmanager.data.TransferProgress
 import io.github.miuzarte.scrcpyforandroid.appmanager.data.currentDeviceKey
 import io.github.miuzarte.scrcpyforandroid.appmanager.data.exportFileName
@@ -391,24 +391,6 @@ internal fun AppManagerScreen(
         }
     }
 
-    // 导出后的 APK：产物在系统 Downloads/Scrcpy（或保存框选定的目录）里，安装器读不到，
-    // 由 [LocalApkInstall] 复制到缓存再授权。缺「安装未知应用」权限时先拉系统设置，
-    // 回页（ON_RESUME）后自动续装一次，用户不必再点一次「安装」。
-    var pendingInstallUri by remember { mutableStateOf<android.net.Uri?>(null) }
-    var pendingInstallFolder by remember { mutableStateOf<android.net.Uri?>(null) }
-    // 已暂存好的产物：从后台回到前台时直接拉起它，不再复制一遍整包。
-    var pendingInstallContent by remember { mutableStateOf<android.net.Uri?>(null) }
-    // 续装请求只在本进程内有效：进程重建后不替用户续一个陈旧请求，重新导出即可。
-    // 复制期间再点一次「安装」会叠出第二次复制与第二个安装器，用这个短命标记挡住。
-    var installInFlight by remember { mutableStateOf(false) }
-
-    /** 清掉待续装的请求：成功、拒绝或失败之后都不再重试。 */
-    fun clearPendingInstall() {
-        pendingInstallUri = null
-        pendingInstallFolder = null
-        pendingInstallContent = null
-    }
-
     /** 安装没能拉起来时的收尾：有导出目录就给「打开」兜底，别让产物彻底找不到。 */
     fun reportInstallFailure(messageRes: Int, folderUri: android.net.Uri?) {
         val message = AppRuntime.stringResource(messageRes)
@@ -423,162 +405,12 @@ internal fun AppManagerScreen(
         )
     }
 
-    /** 暂存件已经在缓存里：回页时只拉起安装器。 */
-    fun resumeStagedInstall(contentUri: android.net.Uri, folderUri: android.net.Uri?) {
-        if (installInFlight) return
-        installInFlight = true
-        scope.launch {
-            try {
-                when (val outcome = LocalApkInstall.launch(context, contentUri)) {
-                    LocalApkInstall.Outcome.Started -> clearPendingInstall()
-
-                    is LocalApkInstall.Outcome.Failed -> {
-                        android.util.Log.w(
-                            "AppManagerScreen",
-                            "resume exported apk install failed: ${outcome.reason}",
-                        )
-                        clearPendingInstall()
-                        reportInstallFailure(
-                            R.string.app_manager_export_install_failed,
-                            folderUri,
-                        )
-                    }
-
-                    // 授权在授权离开后被收回：丢掉这次请求并说明原因，不再空转
-                    LocalApkInstall.Outcome.NeedsPermission -> {
-                        clearPendingInstall()
-                        reportInstallFailure(
-                            R.string.app_manager_export_install_denied,
-                            folderUri,
-                        )
-                    }
-
-                    // 调用前已确认在前台，这个结果不会出现
-                    is LocalApkInstall.Outcome.Deferred -> Unit
-                }
-            } finally {
-                installInFlight = false
-            }
-        }
-    }
-
-    fun installExportedApk(
-        uri: android.net.Uri,
-        fallbackFolder: android.net.Uri? = null,
-        reopenSettings: Boolean = true,
-    ) {
-        if (installInFlight) {
-            // 动作按钮被点掉后，反馈只剩一句「正在准备」：告诉用户上一次复制还没结束
-            snackbar.show(AppRuntime.stringResource(R.string.app_manager_export_install_preparing))
-            return
-        }
-        installInFlight = true
-        if (reopenSettings) {
-            snackbar.show(AppRuntime.stringResource(R.string.app_manager_export_install_preparing))
-        }
-        scope.launch {
-            var resumeRetry = false
-            try {
-                val outcome = LocalApkInstall.install(
-                    context = context,
-                    source = uri,
-                    isForeground = {
-                        lifecycleOwner.lifecycle.currentState
-                            .isAtLeast(Lifecycle.State.RESUMED)
-                    },
-                )
-                when (outcome) {
-                    LocalApkInstall.Outcome.Started -> clearPendingInstall()
-
-                    is LocalApkInstall.Outcome.Deferred -> {
-                        // 复制结束时页面已在后台：系统会丢弃这次启动，留到回前台直接拉起这份暂存件
-                        pendingInstallUri = uri
-                        pendingInstallFolder = fallbackFolder
-                        pendingInstallContent = outcome.contentUri
-                        resumeRetry = lifecycleOwner.lifecycle.currentState
-                            .isAtLeast(Lifecycle.State.RESUMED)
-                    }
-
-                    LocalApkInstall.Outcome.NeedsPermission -> {
-                        // 从设置页回来仍没授权：丢掉这次请求，别再把这个请求顶回设置页
-                        if (!reopenSettings) {
-                            clearPendingInstall()
-                            reportInstallFailure(
-                                R.string.app_manager_export_install_denied,
-                                fallbackFolder,
-                            )
-                            return@launch
-                        }
-                        pendingInstallUri = uri
-                        pendingInstallFolder = fallbackFolder
-                        pendingInstallContent = null
-                        val opened = runCatching {
-                            context.startActivity(LocalApkInstall.permissionSettingsIntent(context))
-                        }.isSuccess
-                        if (!opened) {
-                            clearPendingInstall()
-                            reportInstallFailure(
-                                R.string.app_manager_export_install_failed,
-                                fallbackFolder,
-                            )
-                        }
-                    }
-
-                    is LocalApkInstall.Outcome.Failed -> {
-                        android.util.Log.w(
-                            "AppManagerScreen",
-                            "install exported apk failed: ${outcome.reason}",
-                        )
-                        clearPendingInstall()
-                        reportInstallFailure(
-                            R.string.app_manager_export_install_failed,
-                            fallbackFolder,
-                        )
-                    }
-                }
-            } finally {
-                installInFlight = false
-            }
-            // 复制还没结束用户就回来了：ON_RESUME 会被单飞标记挡住，这里补一次拉起
-            if (resumeRetry) {
-                pendingInstallContent?.let { resumeStagedInstall(it, fallbackFolder) }
-            }
-        }
-    }
-
-    /** 回页后继续待续装的请求：有暂存件就只拉起安装器，只有源 uri（授权那条路）才重新复制。 */
-    fun continuePendingInstall() {
-        val content = pendingInstallContent
-        if (content != null) {
-            resumeStagedInstall(content, pendingInstallFolder)
-            return
-        }
-        val source = pendingInstallUri ?: return
-        installExportedApk(source, pendingInstallFolder, reopenSettings = false)
-    }
-
-    // 从「安装未知应用」设置页回来：权限已给就接着装；没给则作废这次请求，
-    // 免得多小时后用户从别处给了权限，一回到本页就被一个陈旧的 uri 顶进安装器
-    val continuePendingInstallLatest by rememberUpdatedState<() -> Unit>(
-        { continuePendingInstall() },
+    // 导出后点「安装」：缺「安装未知应用」权限时先拉系统设置，回页后续装一次；
+    // 失败时用导出目录给「打开」兜底。
+    val apkInstall = rememberApkInstallController(
+        notify = { messageRes, folderUri -> reportInstallFailure(messageRes, folderUri) },
+        logTag = "AppManagerScreen",
     )
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event != Lifecycle.Event.ON_RESUME) return@LifecycleEventObserver
-            if (pendingInstallUri == null && pendingInstallContent == null) {
-                return@LifecycleEventObserver
-            }
-            val folder = pendingInstallFolder
-            if (LocalApkInstall.needsPermission(context)) {
-                clearPendingInstall()
-                reportInstallFailure(R.string.app_manager_export_install_denied, folder)
-            } else {
-                continuePendingInstallLatest()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
 
     // 运行态定时刷新：只有停在本页且处于前台时才每 30 秒重拉一次 `ps -A`。
     // 被控设备上的应用随时会被用户自己打开 / 退出，一次快照放到几十分钟后必然过时，
@@ -613,7 +445,7 @@ internal fun AppManagerScreen(
                 message = message,
                 actionLabel = AppRuntime.stringResource(R.string.app_manager_snackbar_install),
                 // 安装失败（复制不了 / 没有安装器）时还能退回打开产物所在目录
-                onAction = { installExportedApk(apk, fallbackFolder = folderUri) },
+                onAction = { apkInstall.install(apk, folderUri = folderUri) },
             )
             return
         }

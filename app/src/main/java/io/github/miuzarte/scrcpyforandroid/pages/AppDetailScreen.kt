@@ -47,8 +47,6 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -70,14 +68,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.github.miuzarte.scrcpyforandroid.R
 import io.github.miuzarte.scrcpyforandroid.appmanager.data.AppManagerError
 import io.github.miuzarte.scrcpyforandroid.appmanager.data.DeviceAppRepository
 import io.github.miuzarte.scrcpyforandroid.appmanager.ui.openExportTarget
-import io.github.miuzarte.scrcpyforandroid.appmanager.data.LocalApkInstall
+import io.github.miuzarte.scrcpyforandroid.appmanager.ui.rememberApkInstallController
 import io.github.miuzarte.scrcpyforandroid.appmanager.data.PackageDetailClient
 import io.github.miuzarte.scrcpyforandroid.appmanager.data.PackageDetailResult
 import io.github.miuzarte.scrcpyforandroid.appmanager.data.runningOrNull
@@ -148,8 +143,6 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun AppDetailScreen(packageName: String) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val navigator = LocalRootNavigator.current
     val scrollBehavior = rememberPageScrollBehavior()
@@ -275,130 +268,12 @@ internal fun AppDetailScreen(packageName: String) {
         AppRuntime.snackbar(snackHost, messageResId)
     }
 
-    // 导出后点「安装」的重试状态：缺「安装未知应用」权限时先拉系统设置，回页后续装一次。
+    // 导出后点「安装」：缺「安装未知应用」权限时先拉系统设置，回页后续装一次；
     // 续装请求只在本进程内有效，进程重建后不替用户续一个陈旧请求，重新导出即可。
-    var pendingInstallUri by remember { mutableStateOf<Uri?>(null) }
-    var pendingInstallContent by remember { mutableStateOf<Uri?>(null) }
-    // 复制期间再点一次「安装」会叠出第二次复制与第二个安装器，用这个短命标记挡住。
-    var installInFlight by remember { mutableStateOf(false) }
-
-    /** 清掉待续装的请求：成功、拒绝或失败之后都不再重试。 */
-    fun clearPendingInstall() {
-        pendingInstallUri = null
-        pendingInstallContent = null
-    }
-
-    /** 暂存件已经在缓存里：只拉起安装器，不再复制一遍整包。 */
-    suspend fun launchStagedInstall(content: Uri) {
-        when (val outcome = LocalApkInstall.launch(context, content)) {
-            LocalApkInstall.Outcome.Started -> clearPendingInstall()
-
-            is LocalApkInstall.Outcome.Failed -> {
-                android.util.Log.w("AppDetailScreen", "install exported apk failed: ${outcome.reason}")
-                clearPendingInstall()
-                AppRuntime.snackbar(snackHost, R.string.app_manager_export_install_failed)
-            }
-
-            else -> Unit
-        }
-    }
-
-    fun installExportedApk(uri: Uri, reopenSettings: Boolean = true) {
-        if (installInFlight) {
-            // 动作按钮被点掉后，反馈只剩一句「正在准备」：告诉用户上一次复制还没结束
-            AppRuntime.snackbar(snackHost, R.string.app_manager_export_install_preparing)
-            return
-        }
-        installInFlight = true
-        if (reopenSettings) AppRuntime.snackbar(snackHost, R.string.app_manager_export_install_preparing)
-        scope.launch {
-            var resumeRetry = false
-            try {
-                when (val outcome = LocalApkInstall.install(
-                    context = context,
-                    source = uri,
-                    isForeground = {
-                        lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
-                    },
-                )) {
-                    LocalApkInstall.Outcome.Started -> clearPendingInstall()
-
-                    is LocalApkInstall.Outcome.Deferred -> {
-                        // 复制结束时页面已在后台：系统会丢弃这次启动，留到回前台再拉起
-                        pendingInstallUri = uri
-                        pendingInstallContent = outcome.contentUri
-                        resumeRetry = lifecycleOwner.lifecycle.currentState
-                            .isAtLeast(Lifecycle.State.RESUMED)
-                    }
-
-                    LocalApkInstall.Outcome.NeedsPermission -> {
-                        // 从设置页回来仍没授权：丢掉这次请求，别再把它顶回设置页
-                        if (!reopenSettings) {
-                            clearPendingInstall()
-                            AppRuntime.snackbar(snackHost, R.string.app_manager_export_install_denied)
-                            return@launch
-                        }
-                        pendingInstallUri = uri
-                        pendingInstallContent = null
-                        val opened = runCatching {
-                            context.startActivity(LocalApkInstall.permissionSettingsIntent(context))
-                        }.isSuccess
-                        if (!opened) {
-                            clearPendingInstall()
-                            AppRuntime.snackbar(snackHost, R.string.app_manager_export_install_failed)
-                        }
-                    }
-
-                    is LocalApkInstall.Outcome.Failed -> {
-                        clearPendingInstall()
-                        AppRuntime.snackbar(snackHost, R.string.app_manager_export_install_failed)
-                    }
-                }
-            } finally {
-                installInFlight = false
-            }
-            // 复制还没结束用户就回来了：ON_RESUME 会被单飞标记挡住，这里补一次拉起
-            if (resumeRetry) pendingInstallContent?.let { launchStagedInstall(it) }
-        }
-    }
-
-    /** 回页后继续待续装的请求：有暂存件就只拉起安装器，只有源 uri 才重新复制。 */
-    fun continuePendingInstall() {
-        val content = pendingInstallContent
-        if (content != null) {
-            if (installInFlight) return
-            installInFlight = true
-            scope.launch {
-                try {
-                    launchStagedInstall(content)
-                } finally {
-                    installInFlight = false
-                }
-            }
-            return
-        }
-        pendingInstallUri?.let { installExportedApk(it, reopenSettings = false) }
-    }
-
-    // 从「安装未知应用」设置页回来：权限已给就接着装；没给则作废这次请求，
-    // 免得多小时后用户从别处给了权限，一回到本页就被一个陈旧的 uri 顶进安装器
-    val continueInstallLatest by rememberUpdatedState<() -> Unit>({ continuePendingInstall() })
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event != Lifecycle.Event.ON_RESUME) return@LifecycleEventObserver
-            if (pendingInstallUri == null && pendingInstallContent == null) {
-                return@LifecycleEventObserver
-            }
-            if (LocalApkInstall.needsPermission(context)) {
-                clearPendingInstall()
-                AppRuntime.snackbar(snackHost, R.string.app_manager_export_install_denied)
-            } else {
-                continueInstallLatest()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
+    val apkInstall = rememberApkInstallController(
+        notify = { messageRes, _ -> AppRuntime.snackbar(snackHost, messageRes) },
+        logTag = "AppDetailScreen",
+    )
 
     /**
      * 导出成功后的提示：产物能装能开时给它配一个动作按钮。
@@ -409,11 +284,12 @@ internal fun AppDetailScreen(packageName: String) {
     fun showExportDone(message: String, uri: Uri?, kind: DeviceAppRepository.ExportKind) {
         val apk = uri?.takeIf { kind == DeviceAppRepository.ExportKind.APK }
         if (apk != null) {
-            AppRuntime.snackbar(snackHost, 
+            AppRuntime.snackbar(
+                snackHost,
                 message = message,
                 actionLabel = AppRuntime.stringResource(R.string.app_manager_snackbar_install),
                 onResult = { result ->
-                    if (result == SnackbarResult.ActionPerformed) installExportedApk(apk)
+                    if (result == SnackbarResult.ActionPerformed) apkInstall.install(apk)
                 },
             )
             return
@@ -423,7 +299,8 @@ internal fun AppDetailScreen(packageName: String) {
             AppRuntime.snackbar(snackHost, message)
             return
         }
-        AppRuntime.snackbar(snackHost, 
+        AppRuntime.snackbar(
+            snackHost,
             message = message,
             actionLabel = AppRuntime.stringResource(R.string.app_manager_snackbar_open),
             onResult = { result ->
@@ -440,7 +317,8 @@ internal fun AppDetailScreen(packageName: String) {
             is DeviceAppRepository.ExportResult.Success ->
                 showExportDone(message, result.uri, result.kind)
 
-            is DeviceAppRepository.ExportResult.Failure -> AppRuntime.snackbar(snackHost, 
+            is DeviceAppRepository.ExportResult.Failure -> AppRuntime.snackbar(
+                snackHost,
                 AppRuntime.stringResource(R.string.app_manager_export_failed, detailErrorText(result.error)),
             )
         }
