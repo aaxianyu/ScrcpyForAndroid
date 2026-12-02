@@ -100,7 +100,7 @@ import top.yukonga.miuix.kmp.icon.basic.Search
 import top.yukonga.miuix.kmp.icon.extended.Clear
 import top.yukonga.miuix.kmp.icon.extended.Delete
 import top.yukonga.miuix.kmp.icon.extended.Download
-import top.yukonga.miuix.kmp.icon.extended.More
+import top.yukonga.miuix.kmp.icon.extended.MoreCircle
 import top.yukonga.miuix.kmp.icon.extended.Pause
 import top.yukonga.miuix.kmp.icon.extended.Play
 import top.yukonga.miuix.kmp.icon.extended.Store
@@ -917,7 +917,7 @@ internal fun AppDetailBottomSlot(
             onPick = { onAction(AppAction.EXPORT_APK) },
         ),
         DetailBarEntry(
-            icon = rememberVectorPainter(MiuixIcons.More),
+            icon = rememberVectorPainter(MiuixIcons.MoreCircle),
             label = stringResource(R.string.app_manager_more),
             enabled = app != null,
             onPick = { moreOpen = true },
