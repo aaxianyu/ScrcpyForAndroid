@@ -28,8 +28,8 @@ object AppUpdateChecker {
     const val UPSTREAM_RELEASES_URL = "https://github.com/miuzarte/ScrcpyForAndroid/releases"
     const val UPSTREAM_REPO_URL = "https://github.com/miuzarte/ScrcpyForAndroid"
 
-    /** 本分支 release 的 tag 约定: 上游版本号 + e（如 v0.7.2e）, 用来和上游 release 区分 */
-    private val OWN_TAG_REGEX = Regex("^[vV]?[0-9]+(?:\\.[0-9]+)*e[0-9]*$")
+    /** 本分支 release 的 tag 约定: 上游版本号 + e，可带 _preN 预发布后缀（如 v0.7.2e、v0.7.3e_pre2） */
+    private val OWN_TAG_REGEX = Regex("^[vV]?[0-9]+(?:\\.[0-9]+)*e(?:_pre[0-9]+)?$")
 
     const val CHECK_INTERVAL_MS = 12 * 60 * 60 * 1000L
 
